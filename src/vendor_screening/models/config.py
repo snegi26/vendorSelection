@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal
 
 import httpx
@@ -42,6 +43,11 @@ class ScreeningSettings(BaseSettings):
     database_url: str = "sqlite:///./vendor_screening.db"
     webhook_signing_secret: SecretStr = SecretStr("dev-webhook-secret")
     webhook_target_url: str | None = None
+
+    # Folder filled by vendor_screening.evidence.sanctions_download. Without it no list is loaded,
+    # so every vendor goes to review.
+    sanctions_folder: Path | None = None
+    sanctions_allow_sample: bool = False  # for demonstrations; refused in auto mode
 
     # Verifies caller identity. The key is a PEM public key, or a shared secret for HS256.
     auth_jwt_key: SecretStr = SecretStr("")

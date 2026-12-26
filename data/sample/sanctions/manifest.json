@@ -1,0 +1,30 @@
+{
+  "sample": true,
+  "files": {
+    "ca_sema": {
+      "path": "ca_sema.xml",
+      "sha256": "747b2440f052d9d5866e5b78751a4f9c5cfc8db66e73c53b822c851e47a57902",
+      "checked_at": "2026-01-15T00:00:00+00:00"
+    },
+    "us_ofac_sdn": {
+      "path": "us_ofac_sdn.xml",
+      "sha256": "97dd52ca8f9d879eb3fd4a39bcc18266f61c3b1a63af5944904f0cc24b6e0a31",
+      "checked_at": "2026-01-15T00:00:00+00:00"
+    },
+    "us_ofac_non_sdn": {
+      "path": "us_ofac_non_sdn.xml",
+      "sha256": "8c618db56534e83a608a6700bd39a63ee2d2eb2580defd8d69e1bd7d8617144f",
+      "checked_at": "2026-01-15T00:00:00+00:00"
+    },
+    "eu_cfsp": {
+      "path": "eu_cfsp.xml",
+      "sha256": "7b525b1115eb67044b991473b151fb7d54678214ee5594a10fa59d9eb8eb37d3",
+      "checked_at": "2026-01-15T00:00:00+00:00"
+    },
+    "un_sc": {
+      "path": "un_sc.xml",
+      "sha256": "f958e5d3c4c2931622f6b26c13c44f2177448fb1421a0a5a2da706210383920b",
+      "checked_at": "2026-01-15T00:00:00+00:00"
+    }
+  }
+}

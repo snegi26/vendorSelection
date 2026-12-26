@@ -12,3 +12,6 @@ dist/
 build/
 *.egg-info/
 .env
+
+# Downloaded sanctions lists
+data/sanctions/

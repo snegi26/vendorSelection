@@ -1,0 +1,17 @@
+<?xml version="1.0" standalone="yes"?>
+<!-- SAMPLE. Every name here is invented. Layout follows OFAC's CONSOLIDATED.XML. -->
+<sdnList xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">
+  <publshInformation>
+    <Publish_Date>01/15/2026</Publish_Date>
+    <Record_Count>1</Record_Count>
+  </publshInformation>
+  <sdnEntry>
+    <uid>910001</uid>
+    <lastName>PRIMERBANK SECTORAL FINANCE</lastName>
+    <sdnType>Entity</sdnType>
+    <programList><program>SAMPLE-SECTORAL</program></programList>
+    <idList>
+      <id><uid>1</uid><idType>Registration Number</idType><idNumber>SAMPLE-0002</idNumber><idCountry>Kazakhstan</idCountry></id>
+    </idList>
+  </sdnEntry>
+</sdnList>

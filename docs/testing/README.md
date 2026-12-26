@@ -67,6 +67,7 @@ provider.
 | `tests/test_security_adversarial.py` | Injection, invented evidence, SSRF, privacy, access |
 | `tests/test_storage_integrity.py` | Order of outcomes, concurrency, tenants, audit |
 | `tests/test_postgres_isolation.py` | Row-level security, and the app itself, on a real server |
+| `tests/test_sanctions_lists.py` | Official list files: reading, downloading, refusing damaged ones; the sample vendors |
 | `tests/test_operational_budget.py` | Model calls and request sizes per screening |
 | `tests/test_eval_framework.py` | Checks that the evaluation scores correctly |
 | `tests/test_auth_tokens.py` | Which identity tokens are accepted |

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SAMPLE. Every name here is invented. Layout follows the EU financial sanctions file, version 1.1. -->
+<export xmlns="http://eu.europa.ec/fpi/fsd/export" generationDate="2026-01-15T00:00:00.000+01:00" globalFileId="0">
+  <sanctionEntity designationDetails="" unitedNationId="" euReferenceNumber="EU.SAMPLE.1" logicalId="900001">
+    <subjectType code="enterprise" classificationCode="E"/>
+    <nameAlias firstName="" middleName="" lastName="" wholeName="Beispielwerk Rüstungstechnik GmbH" function="" gender="" title="" nameLanguage="DE" strong="true" regulationLanguage="en" logicalId="1"/>
+    <nameAlias firstName="" middleName="" lastName="" wholeName="Beispielwerk Defence Technology" function="" gender="" title="" nameLanguage="EN" strong="true" regulationLanguage="en" logicalId="2"/>
+    <nameAlias firstName="" middleName="" lastName="" wholeName="BRT" function="" gender="" title="" nameLanguage="" strong="false" regulationLanguage="en" logicalId="3"/>
+    <identification diplomatic="false" knownExpired="false" knownFalse="false" reportedLost="false" revokedByIssuer="false" issuedBy="" latinNumber="" nameOnDocument="" number="SAMPLE-0003" region="" identificationTypeCode="regnumber" identificationTypeDescription="Registration Number" countryIso2Code="AT" countryDescription="AUSTRIA" regulationLanguage="en" logicalId="4"/>
+    <identification diplomatic="false" knownExpired="false" knownFalse="false" reportedLost="false" revokedByIssuer="false" issuedBy="" latinNumber="" nameOnDocument="" number="SAMPLE-0004" region="" identificationTypeCode="regnumber" identificationTypeDescription="Registration Number" countryIso2Code="00" countryDescription="UNKNOWN" regulationLanguage="en" logicalId="5"/>
+  </sanctionEntity>
+  <sanctionEntity designationDetails="" unitedNationId="" euReferenceNumber="EU.SAMPLE.2" logicalId="900002">
+    <subjectType code="person" classificationCode="P"/>
+    <nameAlias firstName="Erika" middleName="" lastName="Beispielfrau" wholeName="Erika Beispielfrau" function="" gender="F" title="" nameLanguage="" strong="true" regulationLanguage="en" logicalId="6"/>
+  </sanctionEntity>
+</export>

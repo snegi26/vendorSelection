@@ -1,0 +1,44 @@
+<?xml version="1.0" standalone="yes"?>
+<!-- SAMPLE. Every name here is invented. Layout follows OFAC's SDN.XML. -->
+<sdnList xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">
+  <publshInformation>
+    <Publish_Date>01/15/2026</Publish_Date>
+    <Record_Count>4</Record_Count>
+  </publshInformation>
+  <sdnEntry>
+    <uid>900001</uid>
+    <lastName>NORDEXEMPLAR SHIPPING LINES LIMITED</lastName>
+    <sdnType>Entity</sdnType>
+    <programList><program>SAMPLE</program></programList>
+    <idList>
+      <id><uid>1</uid><idType>Company Number</idType><idNumber>SAMPLE-0001</idNumber><idCountry>Cyprus</idCountry></id>
+      <id><uid>2</uid><idType>Tax ID No.</idType><idNumber>SAMPLE-TAX-1</idNumber><idCountry>Cyprus</idCountry></id>
+    </idList>
+    <akaList>
+      <aka><uid>3</uid><type>a.k.a.</type><category>strong</category><lastName>NORDEXEMPLAR MARITIME</lastName></aka>
+      <aka><uid>4</uid><type>a.k.a.</type><category>weak</category><lastName>NORDEX</lastName></aka>
+    </akaList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>900002</uid>
+    <firstName>Fulano Muestra</firstName>
+    <lastName>DE EJEMPLO</lastName>
+    <sdnType>Individual</sdnType>
+    <programList><program>SAMPLE</program></programList>
+    <akaList>
+      <aka><uid>5</uid><type>a.k.a.</type><category>weak</category><lastName>EL MUESTRA</lastName></aka>
+    </akaList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>900003</uid>
+    <lastName>SAMPLE TANKER TWO</lastName>
+    <sdnType>Vessel</sdnType>
+    <programList><program>SAMPLE</program></programList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>900004</uid>
+    <lastName>SAMPLE-N1</lastName>
+    <sdnType>Aircraft</sdnType>
+    <programList><program>SAMPLE</program></programList>
+  </sdnEntry>
+</sdnList>

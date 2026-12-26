@@ -29,7 +29,7 @@ Anything missing below sends the vendor to review.
 - **Model version:** must be named in every response that answers a question. Gemini's documented response does not name one, so Gemini cannot support automatic passes yet.
 - **Document expiry:** every certificate and required document needs a date, read from its own text. The earliest of that date and the host's `expires_on` applies. Dates such as `03/04/2027` are treated as unreadable.
 - **Sanctions:** a vendor is blocked on a matching company registration number and country. A name match alone goes to review. This includes the same name in another word order, without accents, or with words added or removed. Names are not transliterated, so a list must hold the script a vendor uses.
-- **Sanctions lists:** every list the pack requires must be loaded. Tell the matcher with `LocalSanctionsMatcher(entries, loaded_lists=...)`. No list is loaded by default, so the service passes nobody until one is connected.
+- **Sanctions lists:** every list the pack requires must be loaded and checked with its publisher within 24 hours. See [Sanctions lists](#sanctions-lists).
 - **Countries:** ISO 3166 two-letter codes only. The API refuses anything else.
 - **Currency:** a pack states one `risk_tiers.currency`. Spend in any other currency is treated as high risk.
 
@@ -48,6 +48,32 @@ extra_questions:
 ```
 
 A document or questionnaire question with nothing to ask it about counts as missing evidence.
+
+## Sanctions lists
+
+```bash
+python -m vendor_screening.evidence.sanctions_download --folder data/sanctions   # at least daily
+SANCTIONS_FOLDER=data/sanctions                                                  # for the service
+```
+
+| List | Files |
+|---|---|
+| `CA_SEMA` | Consolidated Canadian Autonomous Sanctions List |
+| `US_OFAC` | SDN list, and the consolidated non-SDN list. The second restricts some dealings without blocking, so a match there goes to review and never blocks |
+| `EU_CFSP` | EU consolidated list of financial sanctions |
+| `UN_SC` | UN Security Council Consolidated List |
+
+These cover `software-services@3`. The trade packs also need lists with no loader yet, such as `US_BIS`, so their vendors still go to review.
+
+- A file that is damaged, empty, a different format, or more than 10% shorter than the last one is refused, and the previous file stays. After 24 hours without a good check, vendors go to review.
+- The running service picks up new downloads by itself.
+- Ships and aircraft are left out. Aliases that a publisher marks as weak match only when identical.
+- If a publisher moves a file, pass `--url SOURCE=URL`.
+- Canada's own page says its list can lag behind the regulations. These files help find matches; they are not legal advice.
+
+`data/sample/` has invented lists and vendors for tests and demonstrations.
+
+**Before relying on this, run the download once against the live sites** (or start the "Check sanctions sources" workflow) and compare the counts with the publishers' pages. The parsers were tested on sample files only.
 
 ## Identity
 

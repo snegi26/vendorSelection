@@ -16,9 +16,10 @@ Rules implemented:
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -44,7 +45,7 @@ _BASE_LETTERS = str.maketrans(
 _MIN_SINGLE_WORD = 4
 
 
-@lru_cache(maxsize=100_000)
+@lru_cache(maxsize=10_000)
 def normalize_entity_name(name: str) -> str:
     """Lower-case letters and digits of any script, without punctuation or legal suffix.
 
@@ -64,24 +65,43 @@ def normalize_entity_name(name: str) -> str:
     return " ".join(_LEGAL_SUFFIX_RE.sub(" ", text).split()) or text
 
 
-@lru_cache(maxsize=100_000)
 def _without_accents(normalized: str) -> str:
     split = unicodedata.normalize("NFKD", normalized.translate(_BASE_LETTERS))
     return unicodedata.normalize("NFC", "".join(c for c in split if not unicodedata.combining(c)))
 
 
-def _name_similarity(subject: str, listed: str) -> float:
-    """Compare two normalized names, ignoring accents, word order and extra words."""
-    a, b = _without_accents(subject), _without_accents(listed)
-    words_a, words_b = sorted(a.split()), sorted(b.split())
-    shorter, longer = sorted((set(words_a), set(words_b)), key=len)
-    specific = len(shorter) > 1 or any(len(word) >= _MIN_SINGLE_WORD for word in shorter)
-    if specific and shorter <= longer:
-        return 1.0
-    return max(
-        SequenceMatcher(None, a, b).ratio(),
-        SequenceMatcher(None, " ".join(words_a), " ".join(words_b)).ratio(),
-    )
+class _Name:
+    """One name, prepared once so that it can be compared with many others."""
+
+    __slots__ = ("exact", "plain", "sorted_words", "words")
+
+    def __init__(self, normalized: str) -> None:
+        self.exact = normalized
+        self.plain = _without_accents(normalized)
+        words = sorted(self.plain.split())
+        self.sorted_words = " ".join(words)
+        self.words = frozenset(words)
+
+    def similarity(self, listed: _Name, minimum: float) -> float:
+        """Compare names, ignoring accents, word order and extra words.
+
+        Returns 0 for anything below ``minimum``, which most pairs are.
+        """
+        shorter, longer = sorted((self.words, listed.words), key=len)
+        if shorter <= longer and (
+            len(shorter) > 1 or any(len(word) >= _MIN_SINGLE_WORD for word in shorter)
+        ):
+            return 1.0
+        # Cheap upper bounds first: the lengths, then the letters in common.
+        length, listed_length = len(self.plain), len(listed.plain)
+        if 2 * min(length, listed_length) < minimum * (length + listed_length):
+            return 0.0
+        matcher = SequenceMatcher(None, self.plain, listed.plain)
+        if matcher.quick_ratio() < minimum:
+            return 0.0
+        by_word = SequenceMatcher(None, self.sorted_words, listed.sorted_words)
+        best = max(matcher.ratio(), by_word.ratio())
+        return best if best >= minimum else 0.0
 
 
 @dataclass(frozen=True)
@@ -91,6 +111,10 @@ class SanctionsEntry:
     entity_type: str = "company"  # "company" | "individual"
     aliases: tuple[str, ...] = ()
     registrations: tuple[CompanyRegistration, ...] = ()
+    # Aliases the publisher calls weak: too common to match loosely, so only when identical.
+    weak_aliases: tuple[str, ...] = ()
+    # The list restricts some dealings but is not a full block, so a match is never confirmed.
+    review_only: bool = False
 
 
 class LocalSanctionsMatcher:
@@ -101,14 +125,29 @@ class LocalSanctionsMatcher:
         entries: tuple[SanctionsEntry, ...] = (),
         *,
         loaded_lists: Collection[str] = (),
-        list_updated_at: datetime | None = None,
+        list_updated_at: datetime | Mapping[str, datetime] | None = None,
         max_list_age: timedelta = timedelta(hours=24),
         candidate_threshold: float = 0.82,
     ) -> None:
-        """``loaded_lists`` names lists that were loaded but may hold no entries."""
+        """``loaded_lists`` names lists that were loaded but may hold no entries.
+
+        ``list_updated_at`` is when the data was last checked with its publisher. It is one
+        time for every list, or a time per list; a list without one is then not loaded.
+        """
         self.entries = entries
         self.loaded_lists = frozenset(loaded_lists) | {e.list_name for e in entries}
-        self.list_updated_at = list_updated_at or datetime.now(UTC)
+        if isinstance(list_updated_at, Mapping):
+            self.list_updated_at = dict(list_updated_at)
+        else:
+            updated_at = list_updated_at or datetime.now(UTC)
+            self.list_updated_at = dict.fromkeys(self.loaded_lists, updated_at)
+        self._names = [
+            (entry, _Name(normalized), weak)
+            for entry in entries
+            for weak, names in ((False, (entry.name, *entry.aliases)), (True, entry.weak_aliases))
+            for name in names
+            if (normalized := normalize_entity_name(name))
+        ]
         self.max_list_age = max_list_age
         self.candidate_threshold = candidate_threshold
 
@@ -120,15 +159,24 @@ class LocalSanctionsMatcher:
         registry_owners: tuple[OwnerRecord, ...] = (),
         registration: CompanyRegistration | None = None,
     ) -> SanctionsCheckResult:
-        now = datetime.now(UTC)
-        active_lists = set(lists)
+        # Real lists hold tens of thousands of names, so do not hold up other requests.
+        return await asyncio.to_thread(self._check, vendor, lists, registry_owners, registration)
+
+    def _is_fresh(self, list_name: str) -> bool:
+        updated_at = self.list_updated_at.get(list_name)
         # A list nobody loaded cannot show that a vendor is clean.
-        list_fresh = (
-            now - self.list_updated_at
-        ) <= self.max_list_age and active_lists <= self.loaded_lists
-        scoped_entries = [
-            e for e in self.entries if not active_lists or e.list_name in active_lists
-        ]
+        return updated_at is not None and datetime.now(UTC) - updated_at <= self.max_list_age
+
+    def _check(
+        self,
+        vendor: VendorProfile,
+        lists: tuple[str, ...],
+        registry_owners: tuple[OwnerRecord, ...],
+        registration: CompanyRegistration | None,
+    ) -> SanctionsCheckResult:
+        active_lists = frozenset(lists) or self.loaded_lists
+        list_fresh = all(self._is_fresh(name) for name in active_lists)
+        scoped_entries = [e for e in self.entries if e.list_name in active_lists]
 
         matches: list[SanctionsMatch] = []
         confirmed_vendor_match = False
@@ -138,7 +186,7 @@ class LocalSanctionsMatcher:
         if vendor_match is None:
             vendor_match = self._match_name(
                 vendor.legal_name,
-                scoped_entries,
+                active_lists,
                 subject_role="vendor",
                 is_individual=False,
             )
@@ -158,7 +206,7 @@ class LocalSanctionsMatcher:
         for owner in owners:
             m = self._match_name(
                 owner.name,
-                scoped_entries,
+                active_lists,
                 subject_role="owner",
                 is_individual=owner.is_individual,
                 ownership_pct=owner.ownership_pct,
@@ -172,7 +220,7 @@ class LocalSanctionsMatcher:
         for director in vendor.directors:
             m = self._match_name(
                 director,
-                scoped_entries,
+                active_lists,
                 subject_role="director",
                 is_individual=True,
             )
@@ -201,49 +249,43 @@ class LocalSanctionsMatcher:
     def _match_name(
         self,
         subject_name: str,
-        entries: list[SanctionsEntry],
+        lists: Collection[str],
         *,
         subject_role: str,
         is_individual: bool,
         ownership_pct: float = 0.0,
     ) -> SanctionsMatch | None:
-        norm_subject = normalize_entity_name(subject_name)
-        if not norm_subject:
+        normalized = normalize_entity_name(subject_name)
+        if not normalized:
             return None
+        subject = _Name(normalized)
 
-        best_candidate: SanctionsMatch | None = None
-        for entry in entries:
-            names_to_check = (entry.name, *entry.aliases)
-            for listed_name in names_to_check:
-                norm_listed = normalize_entity_name(listed_name)
-                if not norm_listed:
-                    continue
-                if norm_subject == norm_listed:
-                    return SanctionsMatch(
-                        entity_name=entry.name,
-                        list_name=entry.list_name,
-                        match_type="confirmed",
-                        subject_role=subject_role,
-                        # A listed person's name must never reach a decision model.
-                        is_individual=is_individual or entry.entity_type == "individual",
-                        ownership_pct=ownership_pct,
-                        score=1.0,
-                    )
-                ratio = _name_similarity(norm_subject, norm_listed)
-                if ratio >= self.candidate_threshold and (
-                    best_candidate is None or ratio > best_candidate.score
-                ):
-                    best_candidate = SanctionsMatch(
-                        entity_name=entry.name,
-                        list_name=entry.list_name,
-                        match_type="candidate",
-                        subject_role=subject_role,
-                        # A listed person's name must never reach a decision model.
-                        is_individual=is_individual or entry.entity_type == "individual",
-                        ownership_pct=ownership_pct,
-                        score=round(ratio, 4),
-                    )
-        return best_candidate
+        def match(entry: SanctionsEntry, match_type: str, score: float) -> SanctionsMatch:
+            return SanctionsMatch(
+                entity_name=entry.name,
+                list_name=entry.list_name,
+                match_type=match_type,
+                subject_role=subject_role,
+                # A listed person's name must never reach a decision model.
+                is_individual=is_individual or entry.entity_type == "individual",
+                ownership_pct=ownership_pct,
+                score=round(score, 4),
+            )
+
+        best: tuple[float, SanctionsEntry] | None = None
+        for entry, listed, weak in self._names:
+            if entry.list_name not in lists:
+                continue
+            identical = subject.exact == listed.exact
+            if identical and not (weak or entry.review_only):
+                return match(entry, "confirmed", 1.0)
+            if weak:
+                score = 1.0 if identical else 0.0
+            else:
+                score = subject.similarity(listed, self.candidate_threshold)
+            if score > (best[0] if best else 0.0):
+                best = (score, entry)
+        return match(best[1], "candidate", best[0]) if best else None
 
 
 def _registration_key(registration: CompanyRegistration) -> tuple[str, str]:
@@ -261,6 +303,8 @@ def _match_registration(
     if not all(key):
         return None
     for entry in entries:
+        if entry.review_only:
+            continue
         if any(_registration_key(listed) == key for listed in entry.registrations):
             return SanctionsMatch(
                 entity_name=entry.name,
