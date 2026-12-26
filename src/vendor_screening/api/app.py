@@ -12,6 +12,7 @@ from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, st
 from pydantic import BaseModel, ConfigDict, Field
 
 from vendor_screening.api.auth import Principal, get_current_principal
+from vendor_screening.api.workbench import create_workbench_router
 from vendor_screening.core.calibration import validate_tenant_mode
 from vendor_screening.core.policy import POLICY_VERSION
 from vendor_screening.core.types import (
@@ -164,6 +165,12 @@ def create_app(
 
     app = FastAPI(title="Vendor Screening Component", version="0.1.0")
     app.state.orchestrator = orchestrator
+    app.include_router(
+        create_workbench_router(
+            pack_registry=orchestrator.pack_registry,
+            decision_model=orchestrator.decision_model,
+        )
+    )
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
