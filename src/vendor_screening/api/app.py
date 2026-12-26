@@ -19,12 +19,14 @@ from vendor_screening.core.types import (
     EvaluationGates,
     Outcome,
     ScreeningMode,
+    TradeDirection,
     Trigger,
 )
 from vendor_screening.evidence.interfaces import (
     DocumentInput,
     OwnerRecord,
     QuestionnaireItem,
+    TradeProfile,
     VendorProfile,
 )
 from vendor_screening.models.config import ScreeningSettings, build_decision_model
@@ -55,6 +57,16 @@ class OwnerInput(BaseModel):
     country: str | None = None
 
 
+class TradeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trade_direction: TradeDirection
+    commodities: list[str] = Field(default_factory=list)
+    hs_codes: list[str] = Field(default_factory=list)
+    origin_countries: list[str] = Field(default_factory=list)
+    destination_countries: list[str] = Field(default_factory=list)
+    transit_countries: list[str] = Field(default_factory=list)
+
+
 class VendorInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     legal_name: str = Field(min_length=1)
@@ -64,6 +76,7 @@ class VendorInput(BaseModel):
     owners: list[OwnerInput] = Field(default_factory=list)
     directors: list[str] = Field(default_factory=list)
     language: str = Field(default="en", min_length=2, max_length=10)
+    trade: TradeInput | None = None
 
 
 class DocumentRequestInput(BaseModel):
@@ -156,6 +169,26 @@ def create_app(
     async def healthz() -> dict[str, str]:
         return {"status": "ok", "policy_version": POLICY_VERSION}
 
+    @app.get("/v1/packs")
+    async def list_packs(
+        principal: Principal = Depends(get_current_principal),
+    ) -> dict[str, Any]:
+        del principal  # authenticated tenant check only
+        packs = []
+        for pid in orchestrator.pack_registry.list_ids():
+            p = orchestrator.get_pack(pid)
+            packs.append(
+                {
+                    "pack_id": p.pack_id,
+                    "industry": p.industry,
+                    "expiry_days": p.expiry_days,
+                    "required_documents": p.required_documents,
+                    "required_documents_by_direction": p.required_documents_by_direction,
+                    "sanctions_lists": p.sanctions_lists,
+                }
+            )
+        return {"packs": packs}
+
     @app.post("/v1/screenings", status_code=status.HTTP_202_ACCEPTED)
     async def start_screening(
         body: StartScreeningRequest,
@@ -185,6 +218,19 @@ def create_app(
                 detail=str(exc),
             ) from exc
 
+        trade_profile = (
+            TradeProfile(
+                trade_direction=body.vendor.trade.trade_direction,
+                commodities=tuple(body.vendor.trade.commodities),
+                hs_codes=tuple(body.vendor.trade.hs_codes),
+                origin_countries=tuple(body.vendor.trade.origin_countries),
+                destination_countries=tuple(body.vendor.trade.destination_countries),
+                transit_countries=tuple(body.vendor.trade.transit_countries),
+            )
+            if body.vendor.trade is not None
+            else None
+        )
+
         vendor_profile = VendorProfile(
             vendor_ref=body.vendor_ref,
             legal_name=body.vendor.legal_name,
@@ -203,6 +249,7 @@ def create_app(
             ),
             directors=tuple(body.vendor.directors),
             language=body.vendor.language,
+            trade=trade_profile,
         )
 
         request_hash = _hash_request(body.model_dump(mode="json"))

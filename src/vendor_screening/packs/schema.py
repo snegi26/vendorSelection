@@ -2,13 +2,15 @@
 
 Spec rules:
 - Industry differences live in versioned configuration packs, not code.
-- Packs can add review rules, required documents, extra questions, risk tiers,
-  sanctions lists, and expiry periods.
+- Packs can add review rules, required documents (base, direction-specific, and
+  commodity/HS-code conditional), extra questions, risk tiers, sanctions lists,
+  and expiry periods.
 - Packs CANNOT remove a block rule or loosen the four core invariants.
 """
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -16,7 +18,13 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from vendor_screening.core.types import Question, QuestionSet, RiskTier
+from vendor_screening.core.types import (
+    ExtraQuestionClearRule,
+    Question,
+    QuestionSet,
+    RiskTier,
+    TradeDirection,
+)
 from vendor_screening.evidence.interfaces import VendorProfile
 
 _FORBIDDEN_PACK_KEYS = frozenset(
@@ -31,6 +39,24 @@ _FORBIDDEN_PACK_KEYS = frozenset(
     }
 )
 
+_HS_DIGITS_RE = re.compile(r"[^0-9]")
+
+
+def normalize_hs_code(code: str) -> str:
+    """Strip dots, spaces, and punctuation from an HS tariff code for prefix matching."""
+    return _HS_DIGITS_RE.sub("", code.strip())
+
+
+def _hs_matches_prefixes(hs_codes: tuple[str, ...], prefixes: list[str]) -> bool:
+    norm_prefixes = [normalize_hs_code(p) for p in prefixes if normalize_hs_code(p)]
+    if not norm_prefixes:
+        return False
+    for code in hs_codes:
+        norm_code = normalize_hs_code(code)
+        if any(norm_code.startswith(pref) for pref in norm_prefixes):
+            return True
+    return False
+
 
 class PackReviewRule(BaseModel):
     """Declarative pack-added review rule (strictly review-only, never clears or unblocks)."""
@@ -39,9 +65,20 @@ class PackReviewRule(BaseModel):
 
     code: str
     description: str
-    field: Literal["country", "expected_annual_spend_amount"]
-    operator: Literal["in", "gte"]
-    value: list[str] | Decimal
+    field: Literal[
+        "country",
+        "expected_annual_spend_amount",
+        "trade_direction",
+        "origin_countries",
+        "destination_countries",
+        "transit_countries",
+        "all_trade_countries",
+        "commodities",
+        "hs_codes",
+        "trade_metadata_missing",
+    ]
+    operator: Literal["in", "gte", "intersects", "prefix_match", "is_true"]
+    value: list[str] | Decimal | bool
 
     @field_validator("code")
     @classmethod
@@ -53,13 +90,91 @@ class PackReviewRule(BaseModel):
     def matches(self, vendor: VendorProfile) -> bool:
         if self.field == "country" and self.operator == "in" and isinstance(self.value, list):
             return vendor.country.upper() in {c.upper() for c in self.value}
+
         if (
             self.field == "expected_annual_spend_amount"
             and self.operator == "gte"
             and isinstance(self.value, Decimal)
         ):
             return vendor.expected_annual_spend_amount >= self.value
+
+        trade = vendor.trade
+
+        if self.field == "trade_metadata_missing" and self.operator == "is_true":
+            if not self.value:
+                return False
+            if trade is None:
+                return True
+            has_goods = bool(trade.commodities or trade.hs_codes)
+            has_corridor = bool(trade.origin_countries or trade.destination_countries)
+            return not (has_goods and has_corridor)
+
+        if trade is None:
+            return False
+
+        if (
+            self.field == "trade_direction"
+            and self.operator == "in"
+            and isinstance(self.value, list)
+        ):
+            return trade.trade_direction.value.lower() in {v.lower() for v in self.value}
+
+        if self.operator == "intersects" and isinstance(self.value, list):
+            targets = {v.strip().lower() for v in self.value if v.strip()}
+            if self.field == "origin_countries":
+                actual = {c.strip().lower() for c in trade.origin_countries}
+            elif self.field == "destination_countries":
+                actual = {c.strip().lower() for c in trade.destination_countries}
+            elif self.field == "transit_countries":
+                actual = {c.strip().lower() for c in trade.transit_countries}
+            elif self.field == "all_trade_countries":
+                actual = {
+                    c.strip().lower()
+                    for c in (
+                        vendor.country,
+                        *trade.origin_countries,
+                        *trade.destination_countries,
+                        *trade.transit_countries,
+                    )
+                }
+            elif self.field == "commodities":
+                actual = {c.strip().lower() for c in trade.commodities}
+            else:
+                return False
+            return bool(actual & targets)
+
+        if (
+            self.field == "hs_codes"
+            and self.operator == "prefix_match"
+            and isinstance(self.value, list)
+        ):
+            return _hs_matches_prefixes(trade.hs_codes, self.value)
+
         return False
+
+
+class ConditionalDocumentRequirement(BaseModel):
+    """Requires additional documents when vendor commodities or HS codes match."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    commodities: list[str] = Field(default_factory=list)
+    hs_code_prefixes: list[str] = Field(default_factory=list)
+    required_documents: list[str] = Field(min_length=1)
+
+    def applies_to(self, vendor: VendorProfile) -> bool:
+        if vendor.trade is None:
+            return False
+        if self.commodities:
+            target_c = {c.strip().lower() for c in self.commodities}
+            vendor_c = {c.strip().lower() for c in vendor.trade.commodities}
+            if vendor_c & target_c:
+                return True
+        return bool(
+            self.hs_code_prefixes
+            and _hs_matches_prefixes(vendor.trade.hs_codes, self.hs_code_prefixes)
+        )
 
 
 class ExtraQuestionSpec(BaseModel):
@@ -71,6 +186,13 @@ class ExtraQuestionSpec(BaseModel):
     instructions: str
     options: dict[str, str] = Field(default_factory=dict)
     levels: list[str] = Field(default_factory=list)
+    applies_to: Literal["document", "questionnaire", "news"] = "document"
+    document_kinds: list[str] = Field(default_factory=list)
+    clear_direction: Literal["yes_high", "yes_low", "choice_option", "score_low"] = "yes_high"
+    expected_option: str | None = None
+    clear_threshold: float = Field(default=0.9, ge=0.0, le=1.0)
+    max_order_delta: float = Field(default=0.15, ge=0.0, le=1.0)
+    flag_kind: Literal["uncertain", "adverse", "conflict"] = "uncertain"
 
     def to_question(self) -> Question:
         return Question(
@@ -80,6 +202,18 @@ class ExtraQuestionSpec(BaseModel):
             instructions=self.instructions,
             options=dict(self.options),
             levels=tuple(self.levels),
+        )
+
+    def to_clear_rule(self) -> ExtraQuestionClearRule:
+        return ExtraQuestionClearRule(
+            question_id=self.id,
+            applies_to=self.applies_to,
+            document_kinds=tuple(self.document_kinds),
+            clear_direction=self.clear_direction,
+            expected_option=self.expected_option,
+            clear_threshold=self.clear_threshold,
+            max_order_delta=self.max_order_delta,
+            flag_kind=self.flag_kind,
         )
 
 
@@ -106,6 +240,9 @@ class ScreeningPack(BaseModel):
     version: int = Field(ge=1)
     industry: str
     required_documents: list[str] = Field(min_length=1)
+    required_documents_by_direction: dict[TradeDirection, list[str]] = Field(default_factory=dict)
+    conditional_documents: list[ConditionalDocumentRequirement] = Field(default_factory=list)
+    document_types: dict[str, str] = Field(default_factory=dict)
     sanctions_lists: list[str] = Field(min_length=1)
     expiry_days: int = Field(ge=1, le=365)
     review_sla_hours: int = Field(default=48, ge=1, le=720)
@@ -118,7 +255,14 @@ class ScreeningPack(BaseModel):
         return f"{self.name}@{self.version}"
 
     def determine_risk_tier(self, vendor: VendorProfile) -> RiskTier:
-        if vendor.country.upper() in {c.upper() for c in self.risk_tiers.high_risk_countries}:
+        high_risk = {c.upper() for c in self.risk_tiers.high_risk_countries}
+        countries_to_check = {vendor.country.upper()}
+        if vendor.trade is not None:
+            countries_to_check.update(c.upper() for c in vendor.trade.origin_countries)
+            countries_to_check.update(c.upper() for c in vendor.trade.destination_countries)
+            countries_to_check.update(c.upper() for c in vendor.trade.transit_countries)
+
+        if countries_to_check & high_risk:
             return RiskTier.HIGH
         if vendor.expected_annual_spend_amount <= self.risk_tiers.low_max_annual_spend:
             return RiskTier.LOW
@@ -126,13 +270,73 @@ class ScreeningPack(BaseModel):
             return RiskTier.MEDIUM
         return RiskTier.HIGH
 
+    def required_documents_for(self, vendor: VendorProfile) -> tuple[str, ...]:
+        """Compute full required document set: base + trade direction + commodity conditionals."""
+        required: list[str] = list(self.required_documents)
+
+        if vendor.trade is not None and self.required_documents_by_direction:
+            direction = vendor.trade.trade_direction
+            if direction == TradeDirection.BOTH:
+                for key in (TradeDirection.IMPORT, TradeDirection.EXPORT, TradeDirection.BOTH):
+                    for doc in self.required_documents_by_direction.get(key, []):
+                        if doc not in required:
+                            required.append(doc)
+            else:
+                for doc in self.required_documents_by_direction.get(direction, []):
+                    if doc not in required:
+                        required.append(doc)
+
+        for cond in self.conditional_documents:
+            if cond.applies_to(vendor):
+                for doc in cond.required_documents:
+                    if doc not in required:
+                        required.append(doc)
+
+        return tuple(required)
+
     def evaluate_pack_review_rules(self, vendor: VendorProfile) -> tuple[str, ...]:
         return tuple(rule.code for rule in self.review_rules if rule.matches(vendor))
 
+    def extra_question_rules_for_document(
+        self, doc_kind: str
+    ) -> tuple[ExtraQuestionClearRule, ...]:
+        rules: list[ExtraQuestionClearRule] = []
+        for spec in self.extra_questions:
+            if spec.applies_to != "document":
+                continue
+            if not spec.document_kinds or doc_kind in spec.document_kinds:
+                rules.append(spec.to_clear_rule())
+        return tuple(rules)
+
     def build_question_set(self, base: QuestionSet) -> QuestionSet:
-        if not self.extra_questions:
+        """Build the pack-scoped QuestionSet, merging pack document types & extra questions.
+
+        Any pack document types or extra questions automatically change
+        ``QuestionSet.content_hash()``, preventing calibration bleed across packs.
+        """
+        if not self.extra_questions and not self.document_types:
             return base
-        combined = (*base.questions, *(q.to_question() for q in self.extra_questions))
+
+        updated_base: list[Question] = []
+        for q in base.questions:
+            if q.id == "DOC_TYPE" and self.document_types:
+                merged_opts = dict(q.options)
+                for key, desc in self.document_types.items():
+                    merged_opts[key] = desc
+                updated_base.append(
+                    Question(
+                        id=q.id,
+                        version=q.version,
+                        kind=q.kind,
+                        instructions=q.instructions,
+                        options=merged_opts,
+                        levels=q.levels,
+                    )
+                )
+            else:
+                updated_base.append(q)
+
+        combined = (*updated_base, *(q.to_question() for q in self.extra_questions))
         return QuestionSet(name=f"{base.name}+{self.pack_id}", questions=combined)
 
 

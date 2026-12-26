@@ -24,6 +24,7 @@ from vendor_screening.core.questions import (
     SignalEvaluation,
     combine_signals,
     evaluate_document_answers,
+    evaluate_extra_question_answers,
     evaluate_news_answers,
     evaluate_questionnaire_answers,
     expand_choice_questions_with_reversal,
@@ -179,10 +180,11 @@ class ScreeningOrchestrator:
             registry_owners=registry_record.owners,
         )
 
-        # Required documents & expiry date checks (code)
+        # Required documents (base + trade direction + commodity conditionals) & expiry dates
         today = datetime.now(UTC).date()
         present_doc_kinds = {doc.kind_expected for doc in fetched_docs}
-        missing_docs = sum(1 for req in pack.required_documents if req not in present_doc_kinds)
+        required_docs = pack.required_documents_for(request.vendor)
+        missing_docs = sum(1 for req in required_docs if req not in present_doc_kinds)
         expired_docs = sum(
             1 for doc in fetched_docs if doc.expires_on is not None and doc.expires_on < today
         )
@@ -198,7 +200,7 @@ class ScreeningOrchestrator:
         raw_item_results: list[tuple[str, str, dict[str, Any], Result]] = []
         answer_audit_records: list[AnswerAuditRecord] = []
 
-        # 4a. Documents
+        # 4a. Documents (core questions + applicable pack extra questions)
         for doc in fetched_docs:
             doc_questions: list[Question] = [
                 q_by_id["DOC_TYPE"],
@@ -207,15 +209,33 @@ class ScreeningOrchestrator:
             ]
             if doc.is_certificate:
                 doc_questions.append(q_by_id["DOC_SCOPE"])
+
+            extra_rules = pack.extra_question_rules_for_document(doc.kind_expected)
+            for rule in extra_rules:
+                if rule.question_id in q_by_id:
+                    doc_questions.append(q_by_id[rule.question_id])
+
             expanded = expand_choice_questions_with_reversal(doc_questions)
-            state = {
+            doc_state: dict[str, Any] = {
                 "vendor_legal_name": request.vendor.legal_name,
+                "vendor_country": request.vendor.country,
                 "vendor_provides": request.vendor.provides,
                 "kind_expected": doc.kind_expected,
                 "text": redact_for_model(doc.text, individual_names=individual_names),
             }
-            res = await invoke_with_retry(model, state, expanded)
-            raw_item_results.append(("document", doc.evidence_id, {"doc": doc}, res))
+            if request.vendor.trade is not None:
+                doc_state["trade"] = {
+                    "direction": request.vendor.trade.trade_direction.value,
+                    "commodities": list(request.vendor.trade.commodities),
+                    "hs_codes": list(request.vendor.trade.hs_codes),
+                    "origin_countries": list(request.vendor.trade.origin_countries),
+                    "destination_countries": list(request.vendor.trade.destination_countries),
+                    "transit_countries": list(request.vendor.trade.transit_countries),
+                }
+            res = await invoke_with_retry(model, doc_state, expanded)
+            raw_item_results.append(
+                ("document", doc.evidence_id, {"doc": doc, "extra_rules": extra_rules}, res)
+            )
 
         # 4b. News articles
         for article in news_articles:
@@ -357,6 +377,15 @@ class ScreeningOrchestrator:
                         thresholds=thresholds,
                     )
                 )
+                extra_rules = meta.get("extra_rules", ())
+                if extra_rules:
+                    evaluations.append(
+                        evaluate_extra_question_answers(
+                            res.answers,
+                            extra_rules,
+                            thresholds=thresholds,
+                        )
+                    )
             elif item_kind == "news":
                 evaluations.append(evaluate_news_answers(res.answers, thresholds=thresholds))
             elif item_kind == "questionnaire":

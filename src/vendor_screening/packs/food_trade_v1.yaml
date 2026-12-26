@@ -1,0 +1,175 @@
+name: food-trade
+version: 1
+industry: food-and-agriculture-imports-exports
+required_documents:
+  - food_safety_certificate
+  - facility_registration
+  - country_of_origin_certificate
+  - forced_labour_attestation
+required_documents_by_direction:
+  import:
+    - import_permit
+    - phytosanitary_or_health_certificate
+  export:
+    - export_certificate
+    - phytosanitary_or_health_certificate
+conditional_documents:
+  - name: eudr_agri_deforestation
+    commodities:
+      - cocoa
+      - coffee
+      - palm_oil
+      - soy
+      - beef
+      - cattle
+    hs_code_prefixes:
+      - "0102"
+      - "0201"
+      - "0202"
+      - "0901"
+      - "1201"
+      - "1511"
+      - "1801"
+      - "1806"
+    required_documents:
+      - eudr_geolocation_attestation
+document_types:
+  food_safety_certificate: Accredited food safety certificate (HACCP, GFSI, SQF, BRCGS, or ISO 22000)
+  facility_registration: Government food facility registration or licence (CFIA SFC, FDA FFR, or EU TRACES)
+  country_of_origin_certificate: Chamber of commerce or customs certificate of origin
+  forced_labour_attestation: Forced and child labour supply-chain compliance declaration (Canada S-211 / US UFLPA)
+  import_permit: Customs or agricultural import permit (CFIA / CBSA / USDA APHIS / EU)
+  export_certificate: Official food or agricultural export certificate
+  phytosanitary_or_health_certificate: Phytosanitary or veterinary sanitary health certificate
+  eudr_geolocation_attestation: EU Deforestation Regulation (EUDR) plot geolocation and deforestation-free attestation
+sanctions_lists:
+  - CA_SEMA
+  - CA_CFIA_NONCOMPLIANT
+  - US_OFAC
+  - US_BIS
+  - US_FDA_IMPORT_ALERT
+  - US_CBP_UFLPA
+  - EU_CFSP
+  - EU_RASFF_ALERT
+  - UN_SC
+expiry_days: 180
+review_sla_hours: 24
+risk_tiers:
+  low_max_annual_spend: "25000.00"
+  medium_max_annual_spend: "150000.00"
+  high_risk_countries:
+    - IR
+    - KP
+    - SY
+    - RU
+    - BY
+    - MM
+    - VE
+extra_questions:
+  - id: FOOD_CERT_STANDARD
+    version: 1
+    kind: choice
+    instructions: What food safety management standard does this certificate attest to?
+    options:
+      gfsi_or_iso22000: GFSI-benchmarked standard (SQF, BRCGS, FSSC 22000, IFS) or ISO 22000
+      haccp: Verified HACCP food safety plan certificate
+      self_declaration: Unaudited vendor self-declaration
+      unrecognized: Unrecognized or unrelated standard
+    applies_to: document
+    document_kinds:
+      - food_safety_certificate
+    clear_direction: choice_option
+    expected_option: gfsi_or_iso22000
+    clear_threshold: 0.8
+    max_order_delta: 0.15
+    flag_kind: uncertain
+  - id: FOOD_BIOSECURITY_CONTROLS
+    version: 1
+    kind: yes_no
+    instructions: Does the certificate confirm sanitary, phytosanitary, or cold-chain controls covering the declared food commodities?
+    applies_to: document
+    document_kinds:
+      - food_safety_certificate
+      - phytosanitary_or_health_certificate
+    clear_direction: yes_high
+    clear_threshold: 0.9
+    flag_kind: uncertain
+  - id: TRADE_ORIGIN_CONSISTENT
+    version: 1
+    kind: yes_no
+    instructions: Does the document state an origin and exporter consistent with the declared vendor and trade corridor?
+    applies_to: document
+    document_kinds:
+      - country_of_origin_certificate
+      - import_permit
+      - export_certificate
+      - eudr_geolocation_attestation
+    clear_direction: yes_high
+    clear_threshold: 0.9
+    flag_kind: conflict
+  - id: LABOUR_SUPPLY_CHAIN_DISCLOSURE
+    version: 1
+    kind: yes_no
+    instructions: Does the declaration explicitly attest to forced and child labour controls across upstream food supply chains (Canada Bill S-211 / US UFLPA)?
+    applies_to: document
+    document_kinds:
+      - forced_labour_attestation
+    clear_direction: yes_high
+    clear_threshold: 0.9
+    flag_kind: uncertain
+review_rules:
+  - code: PACK_FOOD_MISSING_TRADE_METADATA
+    description: Require trade direction, commodities/HS codes, and origin/destination corridor for food trade screenings
+    field: trade_metadata_missing
+    operator: is_true
+    value: true
+  - code: PACK_FOOD_EUDR_COMMODITY
+    description: Route EU Deforestation Regulation (EUDR) agricultural commodities to compliance review
+    field: commodities
+    operator: intersects
+    value:
+      - cocoa
+      - coffee
+      - palm_oil
+      - soy
+      - beef
+      - cattle
+  - code: PACK_FOOD_HIGH_RISK_BIOSECURITY_HS
+    description: Route high-risk animal, seafood, dairy, and fresh produce HS chapters for CFIA/FDA/TRACES biosecurity review
+    field: hs_codes
+    operator: prefix_match
+    value:
+      - "01"
+      - "02"
+      - "03"
+      - "04"
+      - "07"
+      - "08"
+      - "16"
+  - code: PACK_FOOD_TRANSSHIPMENT_RISK
+    description: Flag shipments transiting known higher-risk customs transshipment corridors for origin verification
+    field: transit_countries
+    operator: intersects
+    value:
+      - AE
+      - TR
+      - KZ
+      - KG
+      - AM
+      - GE
+      - HK
+  - code: PACK_FOOD_FORCED_LABOUR_ORIGIN_RISK
+    description: Flag origin or transit countries requiring enhanced S-211 / UFLPA forced-labour due diligence
+    field: all_trade_countries
+    operator: intersects
+    value:
+      - CN
+      - ER
+      - KP
+      - TM
+      - UZ
+  - code: PACK_FOOD_HIGH_SPEND_REVIEW
+    description: Flag food trade vendors with expected annual spend >= 150,000 for compliance review
+    field: expected_annual_spend_amount
+    operator: gte
+    value: "150000.00"

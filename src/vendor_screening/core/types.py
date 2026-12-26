@@ -53,6 +53,26 @@ class Trigger(StrEnum):
     MANUAL = "manual"
 
 
+class TradeDirection(StrEnum):
+    IMPORT = "import"
+    EXPORT = "export"
+    BOTH = "both"
+
+
+@dataclass(frozen=True)
+class ExtraQuestionClearRule:
+    """Generic threshold & signal mapping for pack-defined extra questions."""
+
+    question_id: str
+    applies_to: Literal["document", "questionnaire", "news"] = "document"
+    document_kinds: tuple[str, ...] = ()  # empty => applies to all documents
+    clear_direction: Literal["yes_high", "yes_low", "choice_option", "score_low"] = "yes_high"
+    expected_option: str | None = None
+    clear_threshold: float = 0.9
+    max_order_delta: float = 0.15
+    flag_kind: Literal["uncertain", "adverse", "conflict"] = "uncertain"
+
+
 @dataclass(frozen=True)
 class Capabilities:
     supports_yes_no: bool = True

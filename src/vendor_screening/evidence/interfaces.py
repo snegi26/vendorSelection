@@ -7,6 +7,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Protocol, runtime_checkable
 
+from vendor_screening.core.types import TradeDirection
+
 
 @dataclass(frozen=True)
 class OwnerRecord:
@@ -14,6 +16,18 @@ class OwnerRecord:
     ownership_pct: float
     is_individual: bool = True
     country: str | None = None
+
+
+@dataclass(frozen=True)
+class TradeProfile:
+    """Import/export trade metadata for cross-border commodity screening."""
+
+    trade_direction: TradeDirection
+    commodities: tuple[str, ...] = ()
+    hs_codes: tuple[str, ...] = ()
+    origin_countries: tuple[str, ...] = ()
+    destination_countries: tuple[str, ...] = ()
+    transit_countries: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -27,6 +41,7 @@ class VendorProfile:
     owners: tuple[OwnerRecord, ...] = ()
     directors: tuple[str, ...] = ()
     language: str = "en"
+    trade: TradeProfile | None = None
 
 
 @dataclass(frozen=True)

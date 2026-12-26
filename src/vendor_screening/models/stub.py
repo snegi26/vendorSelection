@@ -111,8 +111,29 @@ class StubDecisionModel:
             rest = 0.08 / max(1, len(keys) - 1)
             return {k: (0.92 if k == target else rest) for k in keys}
 
-        if base_id in ("DOC_HOLDER", "DOC_SCOPE", "QA_RESPONSIVE"):
+        if base_id in (
+            "DOC_HOLDER",
+            "DOC_SCOPE",
+            "QA_RESPONSIVE",
+            "FOOD_BIOSECURITY_CONTROLS",
+            "TRADE_ORIGIN_CONSISTENT",
+            "LABOUR_SUPPLY_CHAIN_DISCLOSURE",
+            "RESOURCE_CHAIN_OF_CUSTODY",
+            "RESOURCE_CONFLICT_FREE_ATTESTATION",
+        ):
             return {"yes": 0.95, "no": 0.05}
+
+        if base_id == "FOOD_CERT_STANDARD":
+            keys = list(q.options.keys())
+            target = "gfsi_or_iso22000" if "gfsi_or_iso22000" in keys else keys[0]
+            rest = 0.08 / max(1, len(keys) - 1)
+            return {k: (0.92 if k == target else rest) for k in keys}
+
+        if base_id == "RESOURCE_PERMIT_STANDING":
+            keys = list(q.options.keys())
+            target = "active_in_good_standing" if "active_in_good_standing" in keys else keys[0]
+            rest = 0.08 / max(1, len(keys) - 1)
+            return {k: (0.92 if k == target else rest) for k in keys}
 
         if base_id in ("NEWS_SAME_VENDOR", "QA_CONFLICT"):
             return {"yes": 0.03, "no": 0.97}

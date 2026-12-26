@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from vendor_screening.core.types import Answer, Question, QuestionSet, Signals
+from vendor_screening.core.types import (
+    Answer,
+    ExtraQuestionClearRule,
+    Question,
+    QuestionSet,
+    Signals,
+)
 
 REVERSED_SUFFIX = "__rev"
 
@@ -413,6 +419,78 @@ def evaluate_questionnaire_answers(
             injection_flags=injection,
             uncertain_items=uncertain,
         )
+    )
+
+
+def evaluate_extra_question_answers(
+    answers: Mapping[str, Answer],
+    rules: Sequence[ExtraQuestionClearRule],
+    *,
+    thresholds: Mapping[str, Mapping[str, float]] = DEFAULT_THRESHOLDS,
+) -> SignalEvaluation:
+    """Evaluate pack-defined extra questions deterministically into core Signals.
+
+    Any missing, order-inconsistent, or non-clear answer produces a monotonic review
+    signal (never clears another flag and never blocks directly).
+    """
+    adverse = 0
+    conflicts = 0
+    uncertain = 0
+    order_inconsistent = 0
+
+    def _record_flag(kind: str) -> None:
+        nonlocal adverse, conflicts, uncertain
+        if kind == "adverse":
+            adverse += 1
+        elif kind == "conflict":
+            conflicts += 1
+        else:
+            uncertain += 1
+
+    for rule in rules:
+        ans = answers.get(rule.question_id)
+        if ans is None:
+            uncertain += 1
+            continue
+
+        override_t = thresholds.get(rule.question_id, {})
+        cutoff = float(override_t.get("clear_threshold", rule.clear_threshold))
+
+        if rule.clear_direction == "yes_high":
+            if ans.probabilities.get("yes", 0.0) < cutoff:
+                _record_flag(rule.flag_kind)
+        elif rule.clear_direction == "yes_low":
+            if ans.probabilities.get("yes", 1.0) > cutoff:
+                _record_flag(rule.flag_kind)
+        elif rule.clear_direction == "choice_option":
+            expected = rule.expected_option or ""
+            max_delta = float(override_t.get("max_order_delta", rule.max_order_delta))
+            consistency = check_choice_consistency(
+                ans,
+                answers.get(reversed_question_id(rule.question_id)),
+                expected_option=expected,
+                clear_min=cutoff,
+                max_order_delta=max_delta,
+            )
+            if not consistency.consistent:
+                order_inconsistent += 1
+            if not consistency.clear:
+                _record_flag(rule.flag_kind)
+        elif rule.clear_direction == "score_low":
+            p_high = sum(
+                prob for lvl, prob in ans.probabilities.items() if lvl.isdigit() and int(lvl) >= 2
+            )
+            if p_high > cutoff:
+                _record_flag(rule.flag_kind)
+
+    return SignalEvaluation(
+        signals=Signals(
+            adverse_items=adverse,
+            conflicts=conflicts,
+            injection_flags=0,
+            uncertain_items=uncertain,
+        ),
+        order_inconsistencies=order_inconsistent,
     )
 
 
