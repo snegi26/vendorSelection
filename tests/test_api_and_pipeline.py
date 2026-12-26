@@ -25,6 +25,7 @@ from vendor_screening.core import (
     ScreeningMode,
 )
 from vendor_screening.evidence import (
+    CompanyRegistration,
     LocalSanctionsMatcher,
     OwnerRecord,
     RegistryRecord,
@@ -101,6 +102,7 @@ def _build_orchestrator(
                 legal_name="Example Hosting Ltd.",
                 country="CA",
                 active=True,
+                registration_number="123456-7",
                 owners=(
                     OwnerRecord(name="Jane Private Owner", ownership_pct=100.0, is_individual=True),
                 ),
@@ -237,6 +239,7 @@ def test_auto_mode_requires_approved_calibration_profile_with_four_eyes(tmp_path
                 "question_set": CORE_QUESTION_SET.name,
                 "question_set_hash": CORE_QUESTION_SET.content_hash(),
                 "language": "en",
+                "questions_per_request": 6,
                 "evaluation_gates": {
                     "risky_cases_tested": 350,
                     "false_passes": 0,
@@ -285,7 +288,13 @@ def test_sanctioned_vendor_blocks_and_audit_failure_rolls_back(tmp_path: Path) -
     orch, _ = _build_orchestrator(
         tmp_path,
         mode=ScreeningMode.AUTO,
-        sanctions_entries=(SanctionsEntry(name="Example Hosting Ltd.", list_name="CA_SEMA"),),
+        sanctions_entries=(
+            SanctionsEntry(
+                name="Example Hosting Ltd.",
+                list_name="CA_SEMA",
+                registrations=(CompanyRegistration("CA", "1234567"),),
+            ),
+        ),
     )
     app = create_app(orchestrator=orch)
 

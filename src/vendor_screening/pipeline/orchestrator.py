@@ -19,14 +19,22 @@ from typing import Any
 from vendor_screening.core.calibration import auto_pass_allowed, resolve_effective_mode
 from vendor_screening.core.policy import evaluate_policy
 from vendor_screening.core.questions import (
+    CERTIFICATE_QUESTION_IDS,
     CORE_QUESTION_SET,
     DEFAULT_THRESHOLDS,
+    DOCUMENT_QUESTION_IDS,
+    NEWS_QUESTION_IDS,
+    QUESTIONNAIRE_CONFLICT_QUESTION_IDS,
+    QUESTIONNAIRE_QUESTION_IDS,
     SignalEvaluation,
     combine_signals,
     evaluate_document_answers,
     evaluate_news_answers,
     evaluate_questionnaire_answers,
+    evaluate_supplemental_answers,
     expand_choice_questions_with_reversal,
+    is_other_company,
+    largest_request_size,
 )
 from vendor_screening.core.types import (
     CalibrationProfile,
@@ -36,9 +44,12 @@ from vendor_screening.core.types import (
     Result,
     ScreeningMode,
     Signals,
+    SupplementalQuestion,
     Trigger,
 )
+from vendor_screening.evidence.expiry import assess_expiry
 from vendor_screening.evidence.interfaces import (
+    CompanyRegistration,
     CrossReader,
     DocumentFetcher,
     DocumentInput,
@@ -177,15 +188,23 @@ class ScreeningOrchestrator:
             request.vendor,
             lists=tuple(pack.sanctions_lists),
             registry_owners=registry_record.owners,
+            registration=(
+                CompanyRegistration(
+                    country=registry_record.country or request.vendor.country,
+                    number=registry_record.registration_number,
+                )
+                if registry_record.verified and registry_record.registration_number
+                else None
+            ),
         )
 
         # Required documents & expiry date checks (code)
         today = datetime.now(UTC).date()
         present_doc_kinds = {doc.kind_expected for doc in fetched_docs}
         missing_docs = sum(1 for req in pack.required_documents if req not in present_doc_kinds)
-        expired_docs = sum(
-            1 for doc in fetched_docs if doc.expires_on is not None and doc.expires_on < today
-        )
+        expiries = [assess_expiry(doc, verified_facts) for doc in fetched_docs]
+        expired_docs = sum(1 for e in expiries if e.expired(today))
+        evidence_errors += sum(1 for e in expiries if e.error)
 
         # Collect all individual names so they are NEVER sent to external models
         individual_names = _collect_individual_names(request.vendor, registry_record)
@@ -194,20 +213,16 @@ class ScreeningOrchestrator:
         question_set = pack.build_question_set(CORE_QUESTION_SET)
         q_by_id = question_set.by_id()
         qset_hash = question_set.content_hash()
+        supplemental = pack.supplemental_questions()
 
         raw_item_results: list[tuple[str, str, dict[str, Any], Result]] = []
         answer_audit_records: list[AnswerAuditRecord] = []
 
         # 4a. Documents
         for doc in fetched_docs:
-            doc_questions: list[Question] = [
-                q_by_id["DOC_TYPE"],
-                q_by_id["DOC_HOLDER"],
-                q_by_id["TEXT_INSTRUCTS"],
-            ]
-            if doc.is_certificate:
-                doc_questions.append(q_by_id["DOC_SCOPE"])
-            expanded = expand_choice_questions_with_reversal(doc_questions)
+            extras = [s for s in supplemental if s.applies("document", doc.kind_expected)]
+            doc_ids = CERTIFICATE_QUESTION_IDS if doc.is_certificate else DOCUMENT_QUESTION_IDS
+            expanded = _build_request(q_by_id, doc_ids, extras)
             state = {
                 "vendor_legal_name": request.vendor.legal_name,
                 "vendor_provides": request.vendor.provides,
@@ -215,18 +230,14 @@ class ScreeningOrchestrator:
                 "text": redact_for_model(doc.text, individual_names=individual_names),
             }
             res = await invoke_with_retry(model, state, expanded)
-            raw_item_results.append(("document", doc.evidence_id, {"doc": doc}, res))
+            raw_item_results.append(
+                ("document", doc.evidence_id, {"doc": doc, "extras": extras}, res)
+            )
 
         # 4b. News articles
+        news_extras = [s for s in supplemental if s.applies("news")]
         for article in news_articles:
-            news_questions = expand_choice_questions_with_reversal(
-                [
-                    q_by_id["NEWS_SAME_VENDOR"],
-                    q_by_id["NEWS_TOPIC"],
-                    q_by_id["NEWS_SEVERITY"],
-                    q_by_id["NEWS_STATUS"],
-                ]
-            )
+            news_questions = _build_request(q_by_id, NEWS_QUESTION_IDS, news_extras)
             state = {
                 "vendor_legal_name": request.vendor.legal_name,
                 "vendor_country": request.vendor.country,
@@ -234,13 +245,19 @@ class ScreeningOrchestrator:
                 "text": redact_for_model(article.text, individual_names=individual_names),
             }
             res = await invoke_with_retry(model, state, news_questions)
-            raw_item_results.append(("news", article.evidence_id, {}, res))
+            raw_item_results.append(
+                ("news", article.evidence_id, {"extras": news_extras}, res)
+            )
 
         # 4c. Questionnaire answers
+        qa_extras = [s for s in supplemental if s.applies("questionnaire")]
         for qa in request.questionnaire:
-            qa_qs = [q_by_id["QA_RESPONSIVE"], q_by_id["TEXT_INSTRUCTS"]]
-            if qa.related_excerpt:
-                qa_qs.append(q_by_id["QA_CONFLICT"])
+            qa_ids = (
+                QUESTIONNAIRE_CONFLICT_QUESTION_IDS
+                if qa.related_excerpt
+                else QUESTIONNAIRE_QUESTION_IDS
+            )
+            qa_qs = _build_request(q_by_id, qa_ids, qa_extras)
             qa_state: dict[str, Any] = {
                 "question": qa.question,
                 "text": redact_for_model(qa.answer_text, individual_names=individual_names),
@@ -252,7 +269,12 @@ class ScreeningOrchestrator:
             }
             res = await invoke_with_retry(model, qa_state, qa_qs)
             raw_item_results.append(
-                ("questionnaire", qa.evidence_id, {"has_conflict": bool(qa.related_excerpt)}, res)
+                (
+                    "questionnaire",
+                    qa.evidence_id,
+                    {"has_conflict": bool(qa.related_excerpt), "extras": qa_extras},
+                    res,
+                )
             )
 
         # 4d. Company-only list match context (never individuals; never clears a sanctions match)
@@ -298,6 +320,10 @@ class ScreeningOrchestrator:
                     question_set.name,
                     request.vendor.language,
                     question_set_hash=qset_hash,
+                    questions_per_request=min(
+                        largest_request_size(question_set, supplemental),
+                        model.capabilities.max_questions_per_request,
+                    ),
                     capabilities=model.capabilities,
                 )
         elif not raw_item_results:
@@ -367,6 +393,25 @@ class ScreeningOrchestrator:
                         thresholds=thresholds,
                     )
                 )
+
+            # Extra news questions only matter when the article is about this vendor.
+            if meta.get("extras") and not (
+                item_kind == "news" and is_other_company(res.answers, thresholds=thresholds)
+            ):
+                evaluations.append(
+                    evaluate_supplemental_answers(
+                        res.answers, meta["extras"], thresholds=thresholds
+                    )
+                )
+
+        # A pack question with nothing to ask it about is missing evidence, not a clear answer.
+        # News is exempt: finding no articles is a normal result.
+        asked = {
+            s.question.id for _, _, meta, _ in raw_item_results for s in meta.get("extras", ())
+        }
+        evidence_errors += sum(
+            1 for s in supplemental if s.applies_to != "news" and s.question.id not in asked
+        )
 
         aggregated = combine_signals(evaluations)
 
@@ -489,6 +534,17 @@ class ScreeningOrchestrator:
 
     def get_pack(self, pack_id: str) -> ScreeningPack:
         return self.pack_registry.get(pack_id)
+
+
+def _build_request(
+    questions: dict[str, Question],
+    core_ids: tuple[str, ...],
+    extras: list[SupplementalQuestion],
+) -> list[Question]:
+    """Core questions for one evidence item, plus pack questions, with choices reversed."""
+    return expand_choice_questions_with_reversal(
+        [*(questions[i] for i in core_ids), *(s.question for s in extras)]
+    )
 
 
 def _collect_individual_names(

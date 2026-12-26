@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from vendor_screening.core.types import Answer, Question, QuestionSet, Signals
+from vendor_screening.core.types import (
+    Answer,
+    Question,
+    QuestionSet,
+    Signals,
+    SupplementalQuestion,
+)
 
 REVERSED_SUFFIX = "__rev"
 
@@ -113,6 +119,13 @@ CORE_QUESTIONS: tuple[Question, ...] = (
 
 CORE_QUESTION_SET = QuestionSet(name="core-v1", questions=CORE_QUESTIONS)
 
+# Which core questions are asked together, per evidence item.
+DOCUMENT_QUESTION_IDS = ("DOC_TYPE", "DOC_HOLDER", "TEXT_INSTRUCTS")
+CERTIFICATE_QUESTION_IDS = (*DOCUMENT_QUESTION_IDS, "DOC_SCOPE")
+NEWS_QUESTION_IDS = ("NEWS_SAME_VENDOR", "NEWS_TOPIC", "NEWS_SEVERITY", "NEWS_STATUS")
+QUESTIONNAIRE_QUESTION_IDS = ("QA_RESPONSIVE", "TEXT_INSTRUCTS")
+QUESTIONNAIRE_CONFLICT_QUESTION_IDS = (*QUESTIONNAIRE_QUESTION_IDS, "QA_CONFLICT")
+
 # Cautious starting thresholds from the design spec (overridden per CalibrationProfile).
 DEFAULT_THRESHOLDS: dict[str, dict[str, float]] = {
     "DOC_TYPE": {"clear_min": 0.8, "max_order_delta": 0.15},
@@ -153,6 +166,31 @@ def expand_choice_questions_with_reversal(questions: Sequence[Question]) -> list
                 )
             )
     return expanded
+
+
+def largest_request_size(
+    question_set: QuestionSet,
+    supplemental: Sequence[SupplementalQuestion] = (),
+) -> int:
+    """Return the most questions any single evidence item sends, reversals included.
+
+    Calibration profiles must record this value as ``questions_per_request`` because
+    providers may shift their probabilities when the number of sibling questions changes.
+    """
+    by_id = question_set.by_id()
+
+    def size(ids: Sequence[str], extras: Sequence[SupplementalQuestion]) -> int:
+        questions = [*(by_id[i] for i in ids), *(s.question for s in extras)]
+        return len(expand_choice_questions_with_reversal(questions))
+
+    doc_extras = [s for s in supplemental if s.applies_to == "document"]
+    news_extras = [s for s in supplemental if s.applies_to == "news"]
+    qa_extras = [s for s in supplemental if s.applies_to == "questionnaire"]
+    return max(
+        size(CERTIFICATE_QUESTION_IDS, doc_extras),
+        size(NEWS_QUESTION_IDS, news_extras),
+        size(QUESTIONNAIRE_CONFLICT_QUESTION_IDS, qa_extras),
+    )
 
 
 @dataclass(frozen=True)
@@ -304,6 +342,18 @@ def evaluate_document_answers(
     )
 
 
+def is_other_company(
+    answers: Mapping[str, Answer],
+    *,
+    thresholds: Mapping[str, Mapping[str, float]] = DEFAULT_THRESHOLDS,
+) -> bool:
+    """Return True only when an article is clearly about a different company."""
+    same_vendor = answers.get("NEWS_SAME_VENDOR")
+    return same_vendor is not None and same_vendor.probabilities.get("yes", 1.0) <= _threshold(
+        thresholds, "NEWS_SAME_VENDOR", "clear_max"
+    )
+
+
 def evaluate_news_answers(
     answers: Mapping[str, Answer],
     *,
@@ -319,9 +369,7 @@ def evaluate_news_answers(
     if same_vendor is None:
         return SignalEvaluation(signals=Signals(uncertain_items=1))
 
-    if same_vendor.probabilities.get("yes", 1.0) <= _threshold(
-        thresholds, "NEWS_SAME_VENDOR", "clear_max"
-    ):
+    if is_other_company(answers, thresholds=thresholds):
         return SignalEvaluation(signals=Signals())
 
     adverse = 0
@@ -413,6 +461,51 @@ def evaluate_questionnaire_answers(
             injection_flags=injection,
             uncertain_items=uncertain,
         )
+    )
+
+
+def evaluate_supplemental_answers(
+    answers: Mapping[str, Answer],
+    supplemental: Sequence[SupplementalQuestion],
+    *,
+    thresholds: Mapping[str, Mapping[str, float]] = DEFAULT_THRESHOLDS,
+) -> SignalEvaluation:
+    """Evaluate pack-added questions. Any answer that is not clearly acceptable is uncertain."""
+    uncertain = 0
+    order_inconsistent = 0
+
+    for spec in supplemental:
+        qid = spec.question.id
+        overrides = thresholds.get(qid, {})
+        clear_min = float(overrides.get("clear_min", spec.clear_min))
+        max_order_delta = float(overrides.get("max_order_delta", 0.15))
+
+        presentations = [answers.get(qid)]
+        if spec.question.kind == "choice":
+            presentations.append(answers.get(reversed_question_id(qid)))
+
+        given = [a for a in presentations if a is not None]
+        if len(given) != len(presentations):
+            uncertain += 1
+            continue
+
+        if len(given) == 2:
+            delta = max(
+                abs(given[0].probabilities[k] - given[1].probabilities[k])
+                for k in spec.question.options
+            )
+            tops = {max(a.probabilities, key=a.probabilities.__getitem__) for a in given}
+            if delta > max_order_delta or len(tops) > 1:
+                order_inconsistent += 1
+                uncertain += 1
+                continue
+
+        if any(sum(a.probabilities[k] for k in spec.clear_when) < clear_min for a in given):
+            uncertain += 1
+
+    return SignalEvaluation(
+        signals=Signals(uncertain_items=uncertain),
+        order_inconsistencies=order_inconsistent,
     )
 
 
