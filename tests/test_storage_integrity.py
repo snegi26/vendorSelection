@@ -144,7 +144,6 @@ async def test_reviewer_cannot_clear_for_longer_than_the_pack_allows(
 # --- Crashes and re-screening -----------------------------------------------------------------
 
 
-@known_defect("VS-11")
 async def test_same_article_can_support_two_screenings(repo: ScreeningRepository) -> None:
     crashed = False
     for key in ("first", "second"):
@@ -243,7 +242,6 @@ async def test_no_storage_operation_crosses_tenants(repo: ScreeningRepository) -
     assert repo.escalate_overdue_reviews(tenant_id=TENANT, now=late) == [ours.review_id]
 
 
-@known_defect("VS-13")
 def test_tenants_can_use_the_same_profile_id(repo: ScreeningRepository) -> None:
     pack = PackRegistry.load_builtin().get(SOFTWARE_PACK)
     for tenant in ("tenant-a", "tenant-b"):

@@ -211,7 +211,6 @@ async def test_known_people_never_reach_the_decision_model() -> None:
 
 
 @pytest.mark.parametrize("step", ["fact_extractor", "cross_reader"])
-@known_defect("VS-12")
 async def test_known_people_never_reach_an_llm_step(step: str) -> None:
     received: list[str] = []
 
@@ -383,7 +382,6 @@ async def test_stub_would_pass_without_any_of_these_attacks() -> None:
     assert (await run_screening(ScreeningCase())).decision.outcome == Outcome.PASS
 
 
-@known_defect("VS-10")
 def test_crashed_run_reaches_a_reviewer(repo: ScreeningRepository) -> None:
     """Goes through the API because the background run, not the pipeline, must handle this."""
 

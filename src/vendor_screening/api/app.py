@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
@@ -42,6 +46,10 @@ from vendor_screening.storage.repository import (
     NotFoundError,
     ScreeningRepository,
 )
+
+logger = logging.getLogger(__name__)
+
+RECOVERY_INTERVAL_SECONDS = 300
 
 
 class MoneyInput(BaseModel):
@@ -141,6 +149,16 @@ def _hash_request(payload: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+async def _recover_stalled_forever(orchestrator: ScreeningOrchestrator) -> None:
+    """Background tasks are lost on restart, so check regularly for runs that never finished."""
+    while True:
+        try:
+            await asyncio.to_thread(orchestrator.recover_stalled_screenings)
+        except Exception:
+            logger.exception("Checking for stalled screenings failed")
+        await asyncio.sleep(RECOVERY_INTERVAL_SECONDS)
+
+
 def create_app(
     *,
     orchestrator: ScreeningOrchestrator | None = None,
@@ -163,7 +181,17 @@ def create_app(
             default_mode=cfg.screening_mode,
         )
 
-    app = FastAPI(title="Vendor Screening Component", version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(_recover_stalled_forever(orchestrator))
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(title="Vendor Screening Component", version="0.1.0", lifespan=lifespan)
     app.state.orchestrator = orchestrator
     app.include_router(
         create_workbench_router(
@@ -307,7 +335,7 @@ def create_app(
                 tenant_mode_override=body.mode_override,
             )
             background_tasks.add_task(
-                orchestrator.execute_screening,
+                orchestrator.run_screening,
                 tenant_id=principal.tenant_id,
                 screening_id=screening_id,
                 request=pipeline_req,
