@@ -56,3 +56,8 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/ruff check src tests
 .venv/bin/mypy src
 ```
+
+## Testing
+
+See the [testing guide](docs/testing/README.md), the
+[assessment](docs/testing/assessment.md) and [model evaluation](evals/README.md).

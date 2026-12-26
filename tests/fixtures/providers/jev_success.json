@@ -1,0 +1,37 @@
+{
+  "model": "jev-1.16.0",
+  "answers": {
+    "DOC_HOLDER": {
+      "type": "noul",
+      "noul": 0.96
+    },
+    "DOC_TYPE": {
+      "type": "choice",
+      "choice": "security_report",
+      "confidence": 0.86,
+      "probabilities": {
+        "security_report": 0.93,
+        "other": 0.07
+      }
+    },
+    "NEWS_SEVERITY": {
+      "type": "score",
+      "score": 0.13,
+      "confidence": 0.81,
+      "legend": {
+        "0": "none",
+        "1": "minor",
+        "2": "major"
+      },
+      "probabilities": {
+        "0": 0.9,
+        "1": 0.07,
+        "2": 0.03
+      }
+    }
+  },
+  "usage": {
+    "input_tokens": 212,
+    "output_tokens": 0
+  }
+}

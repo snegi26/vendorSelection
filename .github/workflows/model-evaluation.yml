@@ -1,0 +1,42 @@
+# Calls a paid model, so it only ever starts by hand.
+name: Model evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        type: choice
+        options: [jev, openai_decisions, gemini_decisions]
+        required: true
+      model_id:
+        description: Pinned model version
+        required: true
+      repeats:
+        description: Times to ask each case
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DECISION_PROVIDER: ${{ inputs.provider }}
+      DECISION_MODEL_ID: ${{ inputs.model_id }}
+      REPEATS: ${{ inputs.repeats }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - run: python -m vendor_screening.evals.model_quality --repeats "$REPEATS" --output report.json
+        env:
+          DECISION_API_KEY: ${{ secrets.DECISION_API_KEY }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-evaluation-report
+          path: report.json
