@@ -29,6 +29,13 @@ class DecisionModel(Protocol):
     async def decide(self, state: dict[str, Any], questions: list[Question]) -> Result: ...
 
 
+def yes_no_probabilities(p_yes: object) -> dict[str, object] | None:
+    """Expand a single P(yes) into a distribution; None when it is not a number."""
+    if isinstance(p_yes, bool) or not isinstance(p_yes, (int, float)):
+        return None
+    return {"yes": float(p_yes), "no": 1.0 - float(p_yes)}
+
+
 def chunk_questions(questions: Sequence[Question], max_per_request: int) -> list[list[Question]]:
     """Split questions into chunks respecting provider request limits."""
     if max_per_request <= 0:

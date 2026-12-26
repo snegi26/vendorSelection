@@ -2,27 +2,37 @@
 
 Provider characteristics from spec:
 - Yes/no question type is ``predicate``.
-- Answers arrive as a list of named items (``results``).
+- ``input`` is text, so the state is sent as JSON.
+- Answers arrive in ``answers``, a list of named items.
 - Supports up to 400 questions per request.
-- Refusals are reported per question (``refusal`` field) -> recorded in ``Result.failed``.
+- A refused question comes back with type ``refusal`` -> recorded in ``Result.failed``.
+- Wire format: https://developers.openai.com/api/docs/guides/decisions
 - Provider confidence fields are ignored; only validated probability distributions are kept.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
 
-from vendor_screening.core.types import Answer, Capabilities, Question, Result
+from vendor_screening.core.types import Answer, Capabilities, Kind, Question, Result
 from vendor_screening.core.validation import (
     validate_answer_probabilities,
     validate_pinned_model_id,
 )
-from vendor_screening.models.base import FatalProviderError, TransientProviderError
+from vendor_screening.models.base import (
+    FatalProviderError,
+    TransientProviderError,
+    yes_no_probabilities,
+)
 
 DEFAULT_OPENAI_DECISIONS_URL = "https://api.openai.com/v1/decisions"
+
+
+_WIRE_TYPES: dict[Kind, str] = {"yes_no": "predicate", "choice": "choice", "score": "score"}
 
 
 def build_openai_decisions_request(
@@ -38,7 +48,7 @@ def build_openai_decisions_request(
                 {
                     "name": q.id,
                     "type": "predicate",
-                    "description": q.instructions,
+                    "instructions": q.instructions,
                 }
             )
         elif q.kind == "choice":
@@ -46,9 +56,9 @@ def build_openai_decisions_request(
                 {
                     "name": q.id,
                     "type": "choice",
-                    "description": q.instructions,
+                    "instructions": q.instructions,
                     "choices": [
-                        {"key": k, "description": desc} for k, desc in q.options.items()
+                        {"value": k, "description": desc} for k, desc in q.options.items()
                     ],
                 }
             )
@@ -57,8 +67,11 @@ def build_openai_decisions_request(
                 {
                     "name": q.id,
                     "type": "score",
-                    "description": q.instructions,
-                    "levels": list(q.levels),
+                    "instructions": q.instructions,
+                    "levels": [
+                        {"label": str(i), "description": level}
+                        for i, level in enumerate(q.levels)
+                    ],
                 }
             )
         else:
@@ -66,7 +79,7 @@ def build_openai_decisions_request(
 
     return {
         "model": model_id,
-        "input": dict(state),
+        "input": json.dumps(dict(state), ensure_ascii=False),
         "questions": q_list,
     }
 
@@ -79,8 +92,8 @@ def parse_openai_decisions_response(
 ) -> Result:
     """Parse an OpenAI Decisions list-formatted response into the normalized core Result."""
     model_version = str(payload.get("model") or "")
-    raw_results = payload.get("results")
-    if not isinstance(raw_results, list):
+    raw_answers = payload.get("answers")
+    if not isinstance(raw_answers, list):
         return Result(
             provider=provider,
             model_version=model_version,
@@ -90,7 +103,7 @@ def parse_openai_decisions_response(
 
     by_name: dict[str, Mapping[str, Any]] = {}
     duplicate_names: set[str] = set()
-    for item in raw_results:
+    for item in raw_answers:
         if isinstance(item, Mapping) and isinstance(item.get("name"), str):
             name = item["name"]
             if name in by_name:
@@ -110,8 +123,12 @@ def parse_openai_decisions_response(
             failed[q.id] = "missing_answer"
             continue
 
-        if item.get("refusal"):
-            failed[q.id] = f"refusal:{item['refusal']}"
+        if item.get("type") == "refusal":
+            failed[q.id] = "refusal"
+            continue
+
+        if item.get("type") != _WIRE_TYPES[q.kind]:
+            failed[q.id] = "unexpected_answer_type"
             continue
 
         raw_probs = _extract_openai_probabilities(q, item)
@@ -137,18 +154,21 @@ def _extract_openai_probabilities(
     question: Question,
     item: Mapping[str, Any],
 ) -> Mapping[str, object] | None:
-    probs = item.get("probabilities")
-    if isinstance(probs, Mapping):
-        if question.kind == "yes_no" and "true" in probs and "false" in probs:
-            return {"yes": probs["true"], "no": probs["false"]}
-        return probs
+    if question.kind == "yes_no":
+        return yes_no_probabilities(item.get("probability"))
 
-    # Predicate shorthand: {"p_true": 0.91}
-    if question.kind == "yes_no" and "p_true" in item:
-        p = item["p_true"]
-        if isinstance(p, (int, float)) and not isinstance(p, bool):
-            return {"yes": float(p), "no": 1.0 - float(p)}
-    return None
+    entries = item.get("probabilities")
+    if not isinstance(entries, list):
+        return None
+    probs: dict[str, object] = {}
+    for entry in entries:
+        if not isinstance(entry, Mapping) or "value" not in entry:
+            return None
+        key = str(entry["value"])
+        if key in probs:
+            return None
+        probs[key] = entry.get("probability")
+    return probs
 
 
 class OpenAIDecisionsModel:
