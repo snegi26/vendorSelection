@@ -356,15 +356,19 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
     assert doc_mid_low.missing_document_flags == 1
     assert doc_mid_low.signals.uncertain_items == 1
 
-    assert evaluate_news_answers({}).signals.uncertain_items == 1
+    assert evaluate_news_answers({}).signals.uncertain_items == 2
     news_missing_sub = evaluate_news_answers(
-        {"NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.9, "no": 0.1})}
+        {
+            "NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.9, "no": 0.1}),
+            "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.02, "no": 0.98}),
+        }
     )
     assert news_missing_sub.signals.uncertain_items == 2
 
     news_uncertain_sev = evaluate_news_answers(
         {
             "NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.9, "no": 0.1}),
+            "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.02, "no": 0.98}),
             "NEWS_TOPIC": Answer("NEWS_TOPIC", {"none": 0.95, "other_adverse": 0.05}),
             reversed_question_id("NEWS_TOPIC"): Answer(
                 reversed_question_id("NEWS_TOPIC"), {"none": 0.95, "other_adverse": 0.05}
@@ -377,6 +381,7 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
     news_unclear_topic = evaluate_news_answers(
         {
             "NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.9, "no": 0.1}),
+            "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.02, "no": 0.98}),
             "NEWS_TOPIC": Answer("NEWS_TOPIC", {"none": 0.5, "other_adverse": 0.5}),
             reversed_question_id("NEWS_TOPIC"): Answer(
                 reversed_question_id("NEWS_TOPIC"), {"none": 0.5, "other_adverse": 0.5}

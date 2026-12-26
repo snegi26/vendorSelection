@@ -1,7 +1,8 @@
 """Deterministic quote verification for LLM-extracted facts.
 
 Spec failure rule:
-- Extracted quote is not in the source -> drop the fact and record an evidence error (R8).
+- Extracted quote is not in the source, or does not contain the extracted value -> drop the fact
+  and record an evidence error (R8).
 """
 
 from __future__ import annotations
@@ -43,14 +44,15 @@ def verify_extracted_quotes(
     source_text: str,
     facts: Sequence[ExtractedFact],
 ) -> QuoteVerificationResult:
-    """Verify every extracted quote appears verbatim in the canonicalized source text."""
+    """Verify that every quote is in the source text, and every value is in its quote."""
     canonical_source = canonicalize_text(source_text)
     verified: list[VerifiedFact] = []
     dropped: list[ExtractedFact] = []
 
     for fact in facts:
         canonical_quote = canonicalize_text(fact.quote)
-        if not canonical_quote:
+        value = canonicalize_text(fact.value).casefold()
+        if not value or value not in canonical_quote.casefold():
             dropped.append(fact)
             continue
 

@@ -13,14 +13,18 @@ dependencies = [
     "httpx>=0.27.0",
     "pydantic>=2.9.0",
     "pydantic-settings>=2.5.0",
+    "pyjwt[crypto]>=2.9.0",
     "pyyaml>=6.0.2",
     "sqlalchemy>=2.0.36",
     "uvicorn>=0.32.0",
 ]
 
 [project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2.0"]
 dev = [
+    "hypothesis>=6.115.0",
     "mypy>=1.13.0",
+    "psycopg[binary]>=3.2.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=6.0.0",
@@ -53,6 +57,9 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP", "B", "SIM", "RUF"]
 ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/test_decision_quality.py" = ["RUF001"]  # company names in other scripts
 
 [tool.mypy]
 python_version = "3.12"

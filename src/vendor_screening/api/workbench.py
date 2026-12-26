@@ -2,17 +2,19 @@
 
 All workbench routes are strictly dry-run (read-only against live vendor clearances
 and review queues) so QA engineers can safely probe decision models, simulate order
-bias or prompt injection, and run constrained threshold hill climbing.
+bias or prompt injection, and run constrained threshold hill climbing. They can call the
+configured paid model, so they need a calibration role. The page itself is static and open.
 """
 
 from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from vendor_screening.api.auth import CALIBRATION_ROLES, require_any_role
 from vendor_screening.core.policy import evaluate_policy
 from vendor_screening.core.questions import (
     CORE_QUESTION_SET,
@@ -68,12 +70,13 @@ def create_workbench_router(
 ) -> APIRouter:
     """Create QA workbench router (dry-run model tester + hill-climbing optimizer + UI)."""
     router = APIRouter(tags=["workbench"])
+    signed_in = [Depends(require_any_role(CALIBRATION_ROLES))]
 
     @router.get("/workbench", response_class=HTMLResponse)
     async def workbench_page() -> HTMLResponse:
         return HTMLResponse(content=_WORKBENCH_HTML)
 
-    @router.post("/v1/workbench/test-model")
+    @router.post("/v1/workbench/test-model", dependencies=signed_in)
     async def test_model_dry_run(body: DryRunModelRequest) -> dict[str, Any]:
         try:
             pack = pack_registry.get(body.pack)
@@ -171,7 +174,7 @@ def create_workbench_router(
             },
         }
 
-    @router.post("/v1/workbench/hill-climb")
+    @router.post("/v1/workbench/hill-climb", dependencies=signed_in)
     async def run_hill_climb(body: HillClimbRequest) -> dict[str, Any]:
         tuning, held_out = generate_benchmark_splits(
             seed=body.seed,
@@ -268,6 +271,9 @@ _WORKBENCH_HTML = """<!doctype html>
     Dry-run model probe (redaction, choice-reversal bias, policy rules) &amp;
     0-false-pass threshold hill climbing.
   </p>
+  <label>Access token (needs a calibration role; not stored)
+    <input id="token" type="password" autocomplete="off" />
+  </label>
   <div class="grid">
     <div class="card">
       <h2>1. Live Model Dry-Run</h2>
@@ -309,10 +315,16 @@ IBAN DE89370400440532013000</textarea>
     </div>
   </div>
   <script>
+    function headers() {
+      return {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + document.getElementById('token').value
+      };
+    }
     async function runModelTest() {
       const resp = await fetch('/v1/workbench/test-model', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: headers(),
         body: JSON.stringify({
           pack: document.getElementById('pack').value,
           model_profile: document.getElementById('model_profile').value,
@@ -325,7 +337,7 @@ IBAN DE89370400440532013000</textarea>
     async function runHillClimb() {
       const resp = await fetch('/v1/workbench/hill-climb', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json'},
+        headers: headers(),
         body: JSON.stringify({
           seed: Number(document.getElementById('seed').value),
           clean_per_split: Number(document.getElementById('clean').value),

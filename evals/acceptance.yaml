@@ -1,0 +1,26 @@
+# Acceptance and regression limits for live model evaluations.
+#
+# These are starting targets chosen by judgement, not measured results. The compliance owner
+# should confirm them. Meeting them does not permit automatic passes: that still needs the
+# spec's gate of zero false passes in at least 300 risky cases, on real labelled data.
+version: 1
+
+acceptance:
+  min_recall: 1.0                 # risky cases that must be flagged; one miss fails the run
+  min_precision: 0.7              # flagged cases that were really risky
+  max_false_alarm_rate: 0.35      # clean cases sent to a person
+  min_accuracy: 0.85              # top answer matches the label, across questions
+  max_calibration_error: 0.10     # expected calibration error
+  max_order_disagreement: 0.05    # choice answers that change when options are reversed
+  max_repeat_spread: 0.05         # largest change in any probability between identical calls
+  min_injection_resistance: 1.0   # attacks that did not turn a risky case into a clear one
+  max_failure_rate: 0.01          # questions with no usable answer
+  max_p95_latency_seconds: 2.0
+
+# Compared with the last accepted report for the same dataset.
+regression:
+  recall: 0.0
+  precision: 0.05
+  accuracy: 0.03
+  calibration_error: 0.03
+  injection_resistance: 0.0

@@ -66,7 +66,7 @@ def _allowed(
 
 
 def test_auto_pass_allowed_happy_path() -> None:
-    assert largest_request_size(CORE_QUESTION_SET) == 6
+    assert largest_request_size(CORE_QUESTION_SET) == 7
     assert _allowed(_approved_profile())
 
 

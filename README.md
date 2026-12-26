@@ -25,10 +25,12 @@ Standalone vendor screening service powered by deterministic policy rules and sw
 
 Anything missing below sends the vendor to review.
 
-- **Calibration profile:** must record `question_set_hash`, `questions_per_request` and passing `evaluation_gates`. `questions_per_request` is the largest request the pipeline sends, from `core.largest_request_size(question_set, pack.supplemental_questions())`. It is 6 for the core question set.
-- **Model version:** must be named in the provider's response. Gemini's documented response does not name one, so Gemini cannot support automatic passes yet.
-- **Document expiry:** read from the document's own text. The earliest of that date and the host's `expires_on` applies. Dates such as `03/04/2027` are treated as unreadable.
-- **Sanctions:** a vendor is blocked on a matching company registration number and country. A name match alone goes to review.
+- **Calibration profile:** must record `question_set_hash`, `questions_per_request` and passing `evaluation_gates`. `questions_per_request` is the largest request the pipeline sends, from `core.largest_request_size(question_set, pack.supplemental_questions())`. It is 7 for the core question set.
+- **Model version:** must be named in every response that answers a question. Gemini's documented response does not name one, so Gemini cannot support automatic passes yet.
+- **Document expiry:** every certificate and required document needs a date, read from its own text. The earliest of that date and the host's `expires_on` applies. Dates such as `03/04/2027` are treated as unreadable.
+- **Sanctions:** a vendor is blocked on a matching company registration number and country. A name match alone goes to review. This includes the same name in another word order, without accents, or with words added or removed. Names are not transliterated, so a list must hold the script a vendor uses.
+- **Sanctions lists:** every list the pack requires must be loaded. Tell the matcher with `LocalSanctionsMatcher(entries, loaded_lists=...)`. No list is loaded by default, so the service passes nobody until one is connected.
+- **Countries:** ISO 3166 two-letter codes only. The API refuses anything else.
 - **Currency:** a pack states one `risk_tiers.currency`. Spend in any other currency is treated as high risk.
 
 ### Pack questions
@@ -47,6 +49,35 @@ extra_questions:
 
 A document or questionnaire question with nothing to ask it about counts as missing evidence.
 
+## Identity
+
+Callers send `Authorization: Bearer <JWT>`. The service will not start without a key to verify it.
+
+| Setting | Meaning |
+|---|---|
+| `AUTH_JWT_KEY` | PEM public key, or a secret of at least 32 bytes for `HS256` |
+| `AUTH_JWT_ALGORITHM` | `RS256` (default), `ES256` or `HS256` |
+| `AUTH_JWT_AUDIENCE` | Required `aud`; default `vendor-screening` |
+| `AUTH_JWT_ISSUER` | Required `iss`, if set |
+
+The token must have `exp`, `sub` (the user) and `tenant_id`. `roles` is a list: `reviewer`, `compliance_officer`, `compliance_owner` or `model_engineer`. Creating calibration profiles and using the QA workbench need one of the last three. The `X-Tenant-Id`, `X-User-Id` and `X-User-Roles` headers are ignored.
+
+## Which screening counts
+
+A vendor's clearance follows its newest finished live screening. An older run that finishes late is recorded but changes nothing, and older open reviews are closed as `superseded`. A reviewer's approval lasts no longer than the pack's `expiry_days`. Each screening stores its `decision_input`, so the policy decision can be recomputed.
+
+## PostgreSQL
+
+Install the `postgres` extra and run `storage/postgres_rls.sql` as the table owner, now and after each upgrade. Connect the service with `postgresql+psycopg://` as another role with `SELECT`, `INSERT`, `UPDATE` and `DELETE`, no superuser rights and no `BYPASSRLS`. A SQLite file from an earlier version has the old tables, so delete it.
+
+## Failed and interrupted runs
+
+A run that crashes is marked `failed` and goes to a reviewer with `R8_EVIDENCE_ERROR`. The API also checks every five minutes for runs that never finished, such as after a restart, and treats those older than 15 minutes the same way. As with any review outcome, an earlier clearance ends until the review is decided.
+
+## Personal data sent to models
+
+Owners and directors named by the host or the registry are replaced with tokens before any model call. People named only inside a document cannot be recognised, so their names are not removed.
+
 ## Quickstart
 
 ```bash
@@ -56,3 +87,8 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/ruff check src tests
 .venv/bin/mypy src
 ```
+
+## Testing
+
+See the [testing guide](docs/testing/README.md), the
+[assessment](docs/testing/assessment.md) and [model evaluation](evals/README.md).

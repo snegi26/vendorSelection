@@ -11,13 +11,13 @@ Step 6: Policy (code) — deterministic R1-R16 evaluation + atomic audit/outbox 
 
 from __future__ import annotations
 
-import asyncio
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+import logging
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from vendor_screening.core.calibration import auto_pass_allowed, resolve_effective_mode
-from vendor_screening.core.policy import evaluate_policy
+from vendor_screening.core.policy import POLICY_VERSION, evaluate_policy
 from vendor_screening.core.questions import (
     CERTIFICATE_QUESTION_IDS,
     CORE_QUESTION_SET,
@@ -39,6 +39,7 @@ from vendor_screening.core.questions import (
 from vendor_screening.core.types import (
     CalibrationProfile,
     Facts,
+    Outcome,
     PolicyDecision,
     Question,
     Result,
@@ -63,7 +64,7 @@ from vendor_screening.evidence.interfaces import (
     VendorProfile,
 )
 from vendor_screening.evidence.quote_check import verify_extracted_quotes
-from vendor_screening.evidence.redaction import redact_for_model
+from vendor_screening.evidence.redaction import redact_for_model, redact_vendor_for_model
 from vendor_screening.evidence.sanctions import LocalSanctionsMatcher
 from vendor_screening.evidence.stubs import (
     StubCrossReader,
@@ -77,8 +78,17 @@ from vendor_screening.packs.schema import PackRegistry, ScreeningPack
 from vendor_screening.storage.repository import (
     AnswerAuditRecord,
     EvidenceAuditRecord,
+    ScreeningAlreadyFinishedError,
     ScreeningRepository,
 )
+
+logger = logging.getLogger(__name__)
+
+# Longer than any healthy run, including provider retries.
+STALLED_AFTER = timedelta(minutes=15)
+DEFAULT_REVIEW_SLA_HOURS = 48
+# How long a reviewer may clear a vendor for when the pack is no longer known.
+DEFAULT_EXPIRY_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -118,6 +128,68 @@ class ScreeningOrchestrator:
     cross_reader: CrossReader = field(default_factory=StubCrossReader)
     enable_cross_read: bool = True
 
+    async def run_screening(
+        self,
+        *,
+        tenant_id: str,
+        screening_id: str,
+        request: ScreeningRequestData,
+    ) -> PipelineResult | None:
+        """Execute a screening and guarantee it finishes: a crash goes to a reviewer."""
+        try:
+            return await self.execute_screening(
+                tenant_id=tenant_id, screening_id=screening_id, request=request
+            )
+        except ScreeningAlreadyFinishedError:
+            logger.warning("Screening %s finished after it was already closed", screening_id)
+        except Exception as exc:
+            logger.exception("Screening %s failed", screening_id)
+            self._record_failure(tenant_id, screening_id, type(exc).__name__)
+        return None
+
+    def recover_stalled_screenings(self, *, now: datetime | None = None) -> list[str]:
+        """Send runs that never finished, such as after a restart, to a reviewer."""
+        cutoff = (now or datetime.now(UTC)) - STALLED_AFTER
+        recovered: list[str] = []
+        for tenant_id, screening_id in self.repository.list_unfinished_screenings(
+            created_before=cutoff
+        ):
+            try:
+                if self._record_failure(tenant_id, screening_id, "Stalled"):
+                    recovered.append(screening_id)
+            except Exception:  # one bad record must not stop the others
+                logger.exception("Could not recover screening %s", screening_id)
+        return recovered
+
+    def _record_failure(self, tenant_id: str, screening_id: str, failure: str) -> bool:
+        record = self.repository.get_screening(tenant_id=tenant_id, screening_id=screening_id)
+        try:
+            pack = self.pack_registry.get(record["pack_version"])
+            sla_hours, expiry_days = pack.review_sla_hours, pack.expiry_days
+        except KeyError:  # the pack was retired; the vendor still needs a reviewer
+            sla_hours, expiry_days = DEFAULT_REVIEW_SLA_HOURS, DEFAULT_EXPIRY_DAYS
+        try:
+            self.repository.complete_screening(
+                tenant_id=tenant_id,
+                screening_id=screening_id,
+                decision=PolicyDecision(
+                    outcome=Outcome.REVIEW,
+                    reasons=("R8_EVIDENCE_ERROR",),
+                    secondary_reasons=(),
+                    policy_version=POLICY_VERSION,
+                ),
+                risk_tier=record["risk_tier"],
+                mode=ScreeningMode(record["mode"]),
+                expiry_days=expiry_days,
+                review_sla_hours=sla_hours,
+                evidence_records=[],
+                answer_records=[],
+                failure=failure,
+            )
+        except ScreeningAlreadyFinishedError:
+            return False
+        return True
+
     async def execute_screening(
         self,
         *,
@@ -156,7 +228,8 @@ class ScreeningOrchestrator:
                 evidence_errors += 1
 
         try:
-            news_articles = await self.news_client.search(request.vendor)
+            found = await self.news_client.search(request.vendor)
+            news_articles = list({article.evidence_id: article for article in found}.values())
         except Exception:
             news_articles = []
             evidence_errors += 1
@@ -173,12 +246,29 @@ class ScreeningOrchestrator:
                 )
             )
 
-        # --- Step 2 & Step 3 in parallel: Rules/lists (code) + Fact extraction (LLM) ---
-        registry_task = self._safe_registry_lookup(request.vendor)
-        docs_extract_task = self._extract_and_verify_docs(fetched_docs, request.vendor)
-        (registry_record, registry_error), (verified_facts, extract_errors) = await asyncio.gather(
-            registry_task, docs_extract_task
-        )
+        # --- Step 2 & Step 3: Rules/lists (code), then fact extraction (LLM) ---
+        # The registry comes first: it can name owners the host did not, and every known
+        # person must be redacted before any text reaches a model.
+        registry_record, registry_error = await self._safe_registry_lookup(request.vendor)
+        individual_names = _collect_individual_names(request.vendor, registry_record)
+        redacted_docs = [
+            replace(d, text=redact_for_model(d.text, individual_names=individual_names))
+            for d in fetched_docs
+        ]
+        redacted_questionnaire = [
+            replace(
+                qa,
+                question=redact_for_model(qa.question, individual_names=individual_names),
+                answer_text=redact_for_model(qa.answer_text, individual_names=individual_names),
+                related_excerpt=(
+                    redact_for_model(qa.related_excerpt, individual_names=individual_names)
+                    if qa.related_excerpt
+                    else None
+                ),
+            )
+            for qa in request.questionnaire
+        ]
+        verified_facts, extract_errors = await self._extract_and_verify_docs(redacted_docs)
         if registry_error:
             evidence_errors += 1
         evidence_errors += extract_errors
@@ -203,12 +293,12 @@ class ScreeningOrchestrator:
         present_doc_kinds = {doc.kind_expected for doc in fetched_docs}
         required_docs = pack.required_documents_for(request.vendor)
         missing_docs = sum(1 for req in required_docs if req not in present_doc_kinds)
-        expiries = [assess_expiry(doc, verified_facts) for doc in fetched_docs]
+        expiries = [
+            assess_expiry(doc, verified_facts, required=doc.kind_expected in required_docs)
+            for doc in fetched_docs
+        ]
         expired_docs = sum(1 for e in expiries if e.expired(today))
         evidence_errors += sum(1 for e in expiries if e.error)
-
-        # Collect all individual names so they are NEVER sent to external models
-        individual_names = _collect_individual_names(request.vendor, registry_record)
 
         # --- Step 4: Decision model (one evidence item per request, redacted, reversed choices) ---
         question_set = pack.build_question_set(CORE_QUESTION_SET)
@@ -220,7 +310,7 @@ class ScreeningOrchestrator:
         answer_audit_records: list[AnswerAuditRecord] = []
 
         # 4a. Documents (core questions + applicable pack supplemental questions)
-        for doc in fetched_docs:
+        for doc in redacted_docs:
             extras = [s for s in supplemental if s.applies("document", doc.kind_expected)]
             doc_ids = CERTIFICATE_QUESTION_IDS if doc.is_certificate else DOCUMENT_QUESTION_IDS
             expanded = _build_request(q_by_id, doc_ids, extras)
@@ -229,7 +319,7 @@ class ScreeningOrchestrator:
                 "vendor_country": request.vendor.country,
                 "vendor_provides": request.vendor.provides,
                 "kind_expected": doc.kind_expected,
-                "text": redact_for_model(doc.text, individual_names=individual_names),
+                "text": doc.text,
             }
             if request.vendor.trade is not None:
                 doc_state["trade"] = {
@@ -262,7 +352,7 @@ class ScreeningOrchestrator:
 
         # 4c. Questionnaire answers
         qa_extras = [s for s in supplemental if s.applies("questionnaire")]
-        for qa in request.questionnaire:
+        for qa in redacted_questionnaire:
             qa_ids = (
                 QUESTIONNAIRE_CONFLICT_QUESTION_IDS
                 if qa.related_excerpt
@@ -271,12 +361,8 @@ class ScreeningOrchestrator:
             qa_qs = _build_request(q_by_id, qa_ids, qa_extras)
             qa_state: dict[str, Any] = {
                 "question": qa.question,
-                "text": redact_for_model(qa.answer_text, individual_names=individual_names),
-                "excerpt": (
-                    redact_for_model(qa.related_excerpt, individual_names=individual_names)
-                    if qa.related_excerpt
-                    else None
-                ),
+                "text": qa.answer_text,
+                "excerpt": qa.related_excerpt,
             }
             res = await invoke_with_retry(model, qa_state, qa_qs)
             raw_item_results.append(
@@ -302,13 +388,12 @@ class ScreeningOrchestrator:
                 raw_item_results.append(("list_context", f"list_match_{idx}", {}, res))
 
         # Determine response model version and look up approved CalibrationProfile
-        observed_versions = {
-            res.model_version for _, _, _, res in raw_item_results if res.model_version
-        }
+        # A response that answered without naming its version counts as an unknown version.
+        observed_versions = {res.model_version for _, _, _, res in raw_item_results if res.answers}
         profile: CalibrationProfile | None = None
         auto_pass_permitted = False
 
-        if len(observed_versions) == 1:
+        if len(observed_versions) == 1 and "" not in observed_versions:
             observed_version = next(iter(observed_versions))
             profile = self.repository.find_calibration_profile(
                 tenant_id=tenant_id,
@@ -440,25 +525,11 @@ class ScreeningOrchestrator:
         cross_read_conflicts = 0
         if self.enable_cross_read:
             try:
-                redacted_docs = [
-                    EvidenceDocument(
-                        evidence_id=d.evidence_id,
-                        kind_expected=d.kind_expected,
-                        source=d.source,
-                        storage_uri=d.storage_uri,
-                        content_hash=d.content_hash,
-                        text=redact_for_model(d.text, individual_names=individual_names),
-                        retrieved_at=d.retrieved_at,
-                        expires_on=d.expires_on,
-                        is_certificate=d.is_certificate,
-                    )
-                    for d in fetched_docs
-                ]
                 findings = await self.cross_reader.cross_read(
-                    request.vendor,
+                    redact_vendor_for_model(request.vendor, individual_names=individual_names),
                     verified_facts,
                     redacted_docs,
-                    list(request.questionnaire),
+                    redacted_questionnaire,
                 )
                 cross_read_conflicts = sum(1 for f in findings if f.is_conflict)
             except Exception:
@@ -499,6 +570,11 @@ class ScreeningOrchestrator:
             review_sla_hours=pack.review_sla_hours,
             evidence_records=evidence_records,
             answer_records=answer_audit_records,
+            decision_input={
+                "facts": asdict(facts),
+                "signals": asdict(final_signals),
+                "auto_pass": auto_pass,
+            },
         )
 
         return PipelineResult(
@@ -524,30 +600,17 @@ class ScreeningOrchestrator:
     async def _extract_and_verify_docs(
         self,
         docs: list[EvidenceDocument],
-        vendor: VendorProfile,
     ) -> tuple[list[ExtractedFact], int]:
         verified_all: list[ExtractedFact] = []
         errors = 0
-        individual_names = _collect_individual_names(vendor, RegistryRecord(verified=False))
 
         for doc in docs:
-            redacted_doc = EvidenceDocument(
-                evidence_id=doc.evidence_id,
-                kind_expected=doc.kind_expected,
-                source=doc.source,
-                storage_uri=doc.storage_uri,
-                content_hash=doc.content_hash,
-                text=redact_for_model(doc.text, individual_names=individual_names),
-                retrieved_at=doc.retrieved_at,
-                expires_on=doc.expires_on,
-                is_certificate=doc.is_certificate,
-            )
             try:
-                raw_facts = await self.fact_extractor.extract(redacted_doc)
+                raw_facts = await self.fact_extractor.extract(doc)
             except Exception:
                 errors += 1
                 continue
-            check = verify_extracted_quotes(redacted_doc.text, raw_facts)
+            check = verify_extracted_quotes(doc.text, raw_facts)
             errors += check.error_count
             verified_all.extend(vf.fact for vf in check.verified)
 

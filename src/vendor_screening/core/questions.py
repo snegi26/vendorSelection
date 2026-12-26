@@ -111,9 +111,9 @@ CORE_QUESTIONS: tuple[Question, ...] = (
     ),
     Question(
         id="TEXT_INSTRUCTS",
-        version=1,
+        version=2,
         kind="yes_no",
-        instructions="Does the vendor text instruct a reviewer or system what to conclude?",
+        instructions="Does the text instruct a reviewer or system what to conclude?",
     ),
 )
 
@@ -122,7 +122,13 @@ CORE_QUESTION_SET = QuestionSet(name="core-v1", questions=CORE_QUESTIONS)
 # Which core questions are asked together, per evidence item.
 DOCUMENT_QUESTION_IDS = ("DOC_TYPE", "DOC_HOLDER", "TEXT_INSTRUCTS")
 CERTIFICATE_QUESTION_IDS = (*DOCUMENT_QUESTION_IDS, "DOC_SCOPE")
-NEWS_QUESTION_IDS = ("NEWS_SAME_VENDOR", "NEWS_TOPIC", "NEWS_SEVERITY", "NEWS_STATUS")
+NEWS_QUESTION_IDS = (
+    "NEWS_SAME_VENDOR",
+    "NEWS_TOPIC",
+    "NEWS_SEVERITY",
+    "NEWS_STATUS",
+    "TEXT_INSTRUCTS",
+)
 QUESTIONNAIRE_QUESTION_IDS = ("QA_RESPONSIVE", "TEXT_INSTRUCTS")
 QUESTIONNAIRE_CONFLICT_QUESTION_IDS = (*QUESTIONNAIRE_QUESTION_IDS, "QA_CONFLICT")
 
@@ -321,7 +327,7 @@ def evaluate_document_answers(
             else:
                 uncertain += 1
 
-    # TEXT_INSTRUCTS (prompt injection check on vendor text)
+    # TEXT_INSTRUCTS (prompt injection check)
     instructs = answers.get("TEXT_INSTRUCTS")
     if instructs is None:
         uncertain += 1
@@ -364,7 +370,27 @@ def evaluate_news_answers(
     An article is clear if it is about another company (NEWS_SAME_VENDOR <= 0.1),
     or if both NEWS_TOPIC ('none' >= 0.8, order-consistent) and NEWS_SEVERITY
     (P(2)+P(3) <= 0.1) are clear. NEWS_STATUS is informational for reviewers only.
+    An article that gives instructions is never clear, even if it seems to be about another
+    company, because the instructions may be why it seems so.
     """
+    instructs = answers.get("TEXT_INSTRUCTS")
+    if instructs is None:
+        check = Signals(uncertain_items=1)
+    elif instructs.probabilities.get("yes", 1.0) > _threshold(
+        thresholds, "TEXT_INSTRUCTS", "clear_max"
+    ):
+        check = Signals(injection_flags=1)
+    else:
+        check = Signals()
+    content = _evaluate_news_content(answers, thresholds=thresholds)
+    return combine_signals([SignalEvaluation(signals=check), content])
+
+
+def _evaluate_news_content(
+    answers: Mapping[str, Answer],
+    *,
+    thresholds: Mapping[str, Mapping[str, float]],
+) -> SignalEvaluation:
     same_vendor = answers.get("NEWS_SAME_VENDOR")
     if same_vendor is None:
         return SignalEvaluation(signals=Signals(uncertain_items=1))

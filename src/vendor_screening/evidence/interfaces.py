@@ -29,6 +29,9 @@ class TradeProfile:
     destination_countries: tuple[str, ...] = ()
     transit_countries: tuple[str, ...] = ()
 
+    def all_countries(self) -> tuple[str, ...]:
+        return (*self.origin_countries, *self.destination_countries, *self.transit_countries)
+
 
 @dataclass(frozen=True)
 class VendorProfile:

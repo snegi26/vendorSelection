@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from support import ALL_LISTS
 from vendor_screening.core import (
     CORE_QUESTION_SET,
     CalibrationProfile,
@@ -119,7 +120,7 @@ async def _screen(
         pack_registry=packs,
         decision_model=model,
         default_mode=ScreeningMode.AUTO,
-        sanctions_matcher=LocalSanctionsMatcher(entries=entries),
+        sanctions_matcher=LocalSanctionsMatcher(entries=entries, loaded_lists=ALL_LISTS),
         registry_client=StubRegistryClient(
             {
                 vendor.legal_name: RegistryRecord(

@@ -2,14 +2,50 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
+from typing import Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Dialect,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    TypeDecorator,
+)
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+from sqlalchemy.types import TypeEngine
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class JsonText(TypeDecorator[str]):
+    """JSON text in code, stored as ``JSONB`` on PostgreSQL and as text elsewhere."""
+
+    impl = Text
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Dialect) -> TypeEngine[Any]:
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(JSONB(none_as_null=True))
+        return dialect.type_descriptor(Text())
+
+    def process_bind_param(self, value: str | None, dialect: Dialect) -> Any:
+        if value is not None and dialect.name == "postgresql":
+            return json.loads(value)
+        return value
+
+    def process_result_value(self, value: Any, dialect: Dialect) -> str | None:
+        if value is not None and dialect.name == "postgresql":
+            return json.dumps(value, sort_keys=True)
+        return None if value is None else str(value)
 
 
 class ScreeningRow(Base):
@@ -21,14 +57,18 @@ class ScreeningRow(Base):
     pack_version: Mapped[str] = mapped_column(String(128), nullable=False)
     run_status: Mapped[str] = mapped_column(String(32), nullable=False)
     outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    reasons_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
-    secondary_reasons_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    reasons_json: Mapped[str] = mapped_column(JsonText, nullable=False, default="[]")
+    secondary_reasons_json: Mapped[str] = mapped_column(JsonText, nullable=False, default="[]")
     risk_tier: Mapped[str] = mapped_column(String(32), nullable=False)
     policy_version: Mapped[str] = mapped_column(String(32), nullable=False)
     trigger: Mapped[str] = mapped_column(String(64), nullable=False)
     mode: Mapped[str] = mapped_column(String(32), nullable=False)
     valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     decided_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    # The longest a reviewer may clear the vendor for, from the pack.
+    expiry_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Everything the policy saw, so the decision can be recomputed later.
+    decision_input_json: Mapped[str | None] = mapped_column(JsonText, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -40,11 +80,12 @@ class ScreeningRow(Base):
 class EvidenceRow(Base):
     __tablename__ = "evidence"
 
-    evidence_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # A re-screening can cite the same article again, so the id is unique per screening only.
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     screening_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("screenings.screening_id"), nullable=False, index=True
+        String(64), ForeignKey("screenings.screening_id"), primary_key=True, index=True
     )
+    evidence_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
     source: Mapped[str] = mapped_column(String(128), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -66,7 +107,7 @@ class AnswerRow(Base):
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model_version: Mapped[str] = mapped_column(String(128), nullable=False)
     profile_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    probabilities_json: Mapped[str] = mapped_column(Text, nullable=False)
+    probabilities_json: Mapped[str] = mapped_column(JsonText, nullable=False)
     failed_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
@@ -74,16 +115,17 @@ class AnswerRow(Base):
 class CalibrationProfileRow(Base):
     __tablename__ = "calibration_profiles"
 
+    # Callers choose profile ids, so they are only unique within a tenant.
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model_version: Mapped[str] = mapped_column(String(128), nullable=False)
     question_set: Mapped[str] = mapped_column(String(128), nullable=False)
     question_set_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
     language: Mapped[str] = mapped_column(String(16), nullable=False)
     questions_per_request: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    thresholds_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
-    test_results_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    thresholds_json: Mapped[str] = mapped_column(JsonText, nullable=False, default="{}")
+    test_results_json: Mapped[str] = mapped_column(JsonText, nullable=False, default="{}")
     created_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     approved_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -118,7 +160,7 @@ class VendorClearanceRow(Base):
     vendor_ref: Mapped[str] = mapped_column(String(128), primary_key=True)
     allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
-    reasons_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    reasons_json: Mapped[str] = mapped_column(JsonText, nullable=False, default="[]")
     screening_id: Mapped[str] = mapped_column(String(64), nullable=False)
     valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -142,7 +184,7 @@ class OutboxEventRow(Base):
     event_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_json: Mapped[str] = mapped_column(JsonText, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -160,5 +202,5 @@ class AuditEventRow(Base):
     entity_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     actor: Mapped[str] = mapped_column(String(128), nullable=False)
-    details_json: Mapped[str] = mapped_column(Text, nullable=False)
+    details_json: Mapped[str] = mapped_column(JsonText, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

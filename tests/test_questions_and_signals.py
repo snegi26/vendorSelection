@@ -61,7 +61,10 @@ async def test_first_option_bias_is_caught_by_choice_reversal() -> None:
 def test_news_evaluation_clear_adverse_and_uncertain() -> None:
     # Different company -> clear even without inspecting topic/severity
     other_co = evaluate_news_answers(
-        {"NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.05, "no": 0.95})}
+        {
+            "NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.05, "no": 0.95}),
+            "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.02, "no": 0.98}),
+        }
     )
     assert other_co.signals.adverse_items == 0
     assert other_co.signals.uncertain_items == 0
@@ -70,6 +73,7 @@ def test_news_evaluation_clear_adverse_and_uncertain() -> None:
     adverse = evaluate_news_answers(
         {
             "NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.95, "no": 0.05}),
+            "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.02, "no": 0.98}),
             "NEWS_TOPIC": Answer(
                 "NEWS_TOPIC",
                 {

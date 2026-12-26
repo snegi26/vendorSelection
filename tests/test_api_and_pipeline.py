@@ -10,6 +10,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from support import ALL_LISTS, sign_in
 from vendor_screening.api import (
     SIGNATURE_HEADER,
     WebhookDispatcher,
@@ -45,7 +46,7 @@ def _headers(
     roles: str = "reviewer,compliance_owner",
     idem: str | None = None,
 ) -> dict[str, str]:
-    h = {"X-Tenant-Id": tenant, "X-User-Id": user, "X-User-Roles": roles}
+    h = sign_in(tenant, user, roles)
     if idem is not None:
         h["Idempotency-Key"] = idem
     return h
@@ -114,7 +115,7 @@ def _build_orchestrator(
         pack_registry=PackRegistry.load_builtin(),
         decision_model=model,
         default_mode=mode,
-        sanctions_matcher=LocalSanctionsMatcher(entries=sanctions_entries),
+        sanctions_matcher=LocalSanctionsMatcher(entries=sanctions_entries, loaded_lists=ALL_LISTS),
         registry_client=registry,
         document_fetcher=StubDocumentFetcher(),
     )
@@ -239,7 +240,7 @@ def test_auto_mode_requires_approved_calibration_profile_with_four_eyes(tmp_path
                 "question_set": CORE_QUESTION_SET.name,
                 "question_set_hash": CORE_QUESTION_SET.content_hash(),
                 "language": "en",
-                "questions_per_request": 6,
+                "questions_per_request": 7,
                 "evaluation_gates": {
                     "risky_cases_tested": 350,
                     "false_passes": 0,
