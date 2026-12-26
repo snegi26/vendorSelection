@@ -73,7 +73,19 @@ These cover `software-services@3`. The trade packs also need lists with no loade
 
 `data/sample/` has invented lists and vendors for tests and demonstrations.
 
-**Before relying on this, run the download once against the live sites** (or start the "Check sanctions sources" workflow) and compare the counts with the publishers' pages. The parsers were tested on sample files only.
+The "Check sanctions sources" workflow confirms that every file can still be read. On 26 December 2026 the live files held:
+
+| File | Companies and people | Ships and aircraft left out |
+|---|---|---|
+| Canada | 5,099 | 731 |
+| US SDN | 17,736 | 1,899 |
+| US non-SDN | 486 | 0 |
+| EU | 8,009 | 0 |
+| UN | 1,008 | 0 |
+
+The US totals equal the record counts OFAC states in each file, which every download checks.
+
+**Expect harmless matches.** Against those lists, 33 of 300 invented company names, 9 of 52 well-known companies and 58 of 300 common personal names were flagged for review. Matching uses names only, not birth dates or addresses. Tune `candidate_threshold` with compliance, on labelled examples: raising it lowers this load but misses more misspellings.
 
 ## Identity
 

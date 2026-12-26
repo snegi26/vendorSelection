@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import os
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,9 +33,24 @@ from vendor_screening.evidence.sanctions_lists import (
 MAX_BYTES = 300 * 1024 * 1024
 # Lists rarely shrink. A sudden drop is more likely a broken file than many removals.
 MAX_DROP = 0.10
+ATTEMPTS = 3
 
 
 def _fetch(client: httpx.Client, url: str) -> bytes:
+    """Download a file, trying again after a timeout, a dropped connection or a server error."""
+    for attempt in range(1, ATTEMPTS):
+        try:
+            return _fetch_once(client, url)
+        except httpx.TransportError:
+            pass
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code < 500:
+                raise
+        time.sleep(5 * attempt)
+    return _fetch_once(client, url)
+
+
+def _fetch_once(client: httpx.Client, url: str) -> bytes:
     content = bytearray()
     with client.stream("GET", url) as response:
         if any(hop.url.scheme != "https" for hop in (*response.history, response)):
@@ -142,7 +158,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if len(urls) != len(options.url) or not urls.keys() <= known:
         parser.error("--url must be SOURCE=URL with a known source")
 
-    with httpx.Client(timeout=120, follow_redirects=True) as client:
+    with httpx.Client(timeout=60, follow_redirects=True) as client:
         try:
             problems = update_folder(
                 options.folder, client, urls=urls, accept_drop=options.accept_drop

@@ -18,11 +18,4 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install -e .
-      - name: reach Canada
-        run: |
-          U="https://www.international.gc.ca/world-monde/assets/office_docs/international_relations-relations_internationales/sanctions/sema-lmes.xml"
-          for o in "" "--http1.1" "-4"; do curl -sS $o -m 40 -o /tmp/ca -D /tmp/h -w "[$o] code %{http_code} ip %{remote_ip} connect %{time_connect} tls %{time_appconnect} first %{time_starttransfer} size %{size_download}\n" "$U" || true; head -c 120 /tmp/ca 2>/dev/null | head -2; head -12 /tmp/h 2>/dev/null; done
-          curl -sS -m 40 -o /dev/null -w "page %{http_code} %{time_starttransfer}\n" https://www.international.gc.ca/ || true
-          curl -sS -m 40 -o /dev/null -w "canada.ca %{http_code} %{time_starttransfer}\n" https://www.canada.ca/en.html || true
-      - run: python -m vendor_screening.evidence.sanctions_download --folder "$RUNNER_TEMP/lists" || true
-      - run: python .github/diagnose_sources.py "$RUNNER_TEMP/lists"
+      - run: python -m vendor_screening.evidence.sanctions_download --folder "$RUNNER_TEMP/lists"

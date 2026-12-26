@@ -275,7 +275,20 @@ async def test_full_block_wins_over_a_restriction_on_the_same_name() -> None:
     assert result.listed_ownership_pct == 100
 
 
+def test_us_file_with_missing_records_is_refused() -> None:
+    content = _sample_file("us_ofac_sdn").replace(b"<Record_Count>4<", b"<Record_Count>5<")
+    with pytest.raises(SanctionsDataError, match="states 5 records, but the file has 4"):
+        parse_source(SOURCE["us_ofac_sdn"], content)
+
+
 # --- Downloading ---------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    taken: list[float] = []
+    monkeypatch.setattr(sanctions_download.time, "sleep", taken.append)
+    return taken
 
 
 class Publisher:
@@ -301,6 +314,30 @@ async def test_downloaded_lists_can_be_screened_against(tmp_path: Path) -> None:
     matcher = FolderSanctionsMatcher(tmp_path)
     assert (await matcher.check(make_vendor(), lists=LISTS)).list_fresh
     assert not list(tmp_path.glob("*.part"))
+
+
+@pytest.mark.parametrize("failures", [1, 2, 3])
+def test_brief_outage_is_retried(tmp_path: Path, pauses: list[float], failures: int) -> None:
+    publisher, asked = Publisher(), []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == SOURCE["ca_sema"].url:
+            asked.append(1)
+            if len(asked) <= failures:
+                raise httpx.ReadTimeout("timed out", request=request)
+        return publisher(request)
+
+    with httpx.Client(transport=httpx.MockTransport(flaky)) as client:
+        problems = update_folder(tmp_path, client)
+    assert problems == ({"ca_sema": "timed out"} if failures == 3 else {})
+    assert pauses == [5, 10][:failures]
+
+
+def test_refused_request_is_not_repeated(tmp_path: Path, pauses: list[float]) -> None:
+    publisher = Publisher()
+    publisher.files[SOURCE["ca_sema"].url] = httpx.Response(403)
+    assert publisher.update(tmp_path).keys() == {"ca_sema"}
+    assert pauses == []
 
 
 @pytest.mark.parametrize(
