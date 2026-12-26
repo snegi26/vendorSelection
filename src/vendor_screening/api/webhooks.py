@@ -103,12 +103,18 @@ class WebhookDispatcher:
                         },
                     )
                     if 200 <= resp.status_code < 300:
-                        self.repository.mark_outbox_delivered(event["event_id"])
+                        self.repository.mark_outbox_delivered(
+                            event["event_id"], tenant_id=event["tenant_id"]
+                        )
                         delivered += 1
                     else:
-                        self.repository.mark_outbox_failed(event["event_id"])
+                        self.repository.mark_outbox_failed(
+                            event["event_id"], tenant_id=event["tenant_id"]
+                        )
                 except httpx.HTTPError:
-                    self.repository.mark_outbox_failed(event["event_id"])
+                    self.repository.mark_outbox_failed(
+                        event["event_id"], tenant_id=event["tenant_id"]
+                    )
         finally:
             if close_after:
                 await client.aclose()

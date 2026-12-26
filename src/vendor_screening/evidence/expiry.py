@@ -2,7 +2,8 @@
 
 The host's ``expires_on`` is a claim about the document, so it never overrides what the
 document states: the earliest known date wins. A date that cannot be read with certainty,
-or a certificate with no date at all, is an evidence error (R8), never a pass.
+or a certificate or required document with no date at all, is an evidence error (R8), never a
+pass.
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ def parse_unambiguous_date(value: str) -> date | None:
 def assess_expiry(
     doc: EvidenceDocument,
     verified_facts: Sequence[ExtractedFact],
+    *,
+    required: bool = False,
 ) -> ExpiryAssessment:
     dates = [doc.expires_on] if doc.expires_on is not None else []
     error = False
@@ -57,6 +60,6 @@ def assess_expiry(
         else:
             dates.append(stated)
 
-    if not dates and doc.is_certificate:
+    if not dates and (doc.is_certificate or required):
         error = True
     return ExpiryAssessment(expires_on=min(dates, default=None), error=error)

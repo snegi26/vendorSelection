@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 
 from support import (
     SOFTWARE_PACK,
@@ -17,7 +17,6 @@ from support import (
     ScreeningCase,
     approve_calibration,
     build_orchestrator,
-    known_defect,
     make_article,
     make_vendor,
     run_screening,
@@ -26,13 +25,21 @@ from support import (
 from vendor_screening.core import (
     DEFAULT_THRESHOLDS,
     Answer,
+    Facts,
     Outcome,
     PolicyDecision,
     ScreeningMode,
+    Signals,
     combine_signals,
     evaluate_document_answers,
+    evaluate_policy,
 )
-from vendor_screening.evidence import CompanyRegistration, RegistryRecord, SanctionsEntry
+from vendor_screening.evidence import (
+    CompanyRegistration,
+    OwnerRecord,
+    RegistryRecord,
+    SanctionsEntry,
+)
 from vendor_screening.models import StubDecisionModel
 from vendor_screening.packs import PackRegistry
 from vendor_screening.pipeline import ScreeningRequestData
@@ -40,6 +47,7 @@ from vendor_screening.storage import (
     AuditEventRow,
     InvalidReviewActionError,
     NotFoundError,
+    ReviewRow,
     ScreeningRepository,
 )
 
@@ -49,13 +57,18 @@ LISTED = ScreeningCase(
 )
 
 
-def _complete(repo: ScreeningRepository, screening_id: str, outcome: Outcome) -> dict[str, Any]:
+def _complete(
+    repo: ScreeningRepository,
+    screening_id: str,
+    outcome: Outcome,
+    mode: ScreeningMode = ScreeningMode.AUTO,
+) -> dict[str, Any]:
     return repo.complete_screening(
         tenant_id=TENANT,
         screening_id=screening_id,
         decision=PolicyDecision(outcome, ("TEST",), (), "1.0.0"),
         risk_tier="low",
-        mode=ScreeningMode.AUTO,
+        mode=mode,
         expiry_days=30,
         review_sla_hours=48,
         evidence_records=[],
@@ -80,7 +93,6 @@ def _allowed(repo: ScreeningRepository) -> bool:
 # --- Outcomes over time -----------------------------------------------------------------------
 
 
-@known_defect("VS-01")
 async def test_old_review_cannot_clear_a_vendor_blocked_since(repo: ScreeningRepository) -> None:
     first = await run_screening(ScreeningCase(calibrated=False), repo, key="first")
     second = await run_screening(LISTED, repo, key="second")
@@ -92,12 +104,50 @@ async def test_old_review_cannot_clear_a_vendor_blocked_since(repo: ScreeningRep
     assert not _allowed(repo)
 
 
-@known_defect("VS-02")
 def test_slow_older_screening_cannot_replace_a_newer_block(repo: ScreeningRepository) -> None:
     older, newer = start_screening(repo, "older"), start_screening(repo, "newer")
     _complete(repo, newer, Outcome.BLOCK)
     _complete(repo, older, Outcome.PASS)
     assert not _allowed(repo)
+
+
+async def test_newer_screening_closes_the_older_review(repo: ScreeningRepository) -> None:
+    await run_screening(ScreeningCase(calibrated=False), repo, key="first")
+    second = await run_screening(ScreeningCase(calibrated=False), repo, key="second")
+    open_reviews = repo.list_open_reviews(tenant_id=TENANT)
+    assert [r["review_id"] for r in open_reviews] == [second.review_id]
+    with repo._session_factory() as session:
+        actions = session.scalars(select(AuditEventRow.action)).all()
+    assert actions.count("review_superseded") == 1
+
+
+async def test_review_left_open_by_an_earlier_release_is_refused(
+    repo: ScreeningRepository,
+) -> None:
+    """Earlier releases did not close older reviews, so some may still be open."""
+    first = await run_screening(ScreeningCase(calibrated=False), repo, key="first")
+    await run_screening(LISTED, repo, key="second")
+    assert first.review_id is not None
+    with repo._session_factory() as session, session.begin():
+        session.execute(update(ReviewRow).values(status="open"))
+    with pytest.raises(InvalidReviewActionError, match="newer screening"):
+        _approve(repo, first.review_id)
+    assert not _allowed(repo)
+
+
+def test_slow_older_screening_opens_no_review(repo: ScreeningRepository) -> None:
+    older, newer = start_screening(repo, "older"), start_screening(repo, "newer")
+    _complete(repo, newer, Outcome.PASS)
+    assert _complete(repo, older, Outcome.REVIEW)["review_id"] is None
+    assert _allowed(repo)
+
+
+def test_shadow_screening_does_not_outrank_a_live_one(repo: ScreeningRepository) -> None:
+    live = start_screening(repo, "live")
+    shadow = start_screening(repo, "shadow", mode=ScreeningMode.SHADOW)
+    _complete(repo, shadow, Outcome.BLOCK, mode=ScreeningMode.SHADOW)
+    _complete(repo, live, Outcome.PASS)
+    assert _allowed(repo)
 
 
 async def test_new_review_outcome_ends_an_earlier_pass(repo: ScreeningRepository) -> None:
@@ -125,7 +175,6 @@ async def test_clearance_ends_exactly_when_it_expires(repo: ScreeningRepository)
     assert not allowed_at(until)
 
 
-@known_defect("VS-25")
 async def test_reviewer_cannot_clear_for_longer_than_the_pack_allows(
     repo: ScreeningRepository,
 ) -> None:
@@ -175,7 +224,6 @@ def _in_parallel(count: int, action: Callable[[int], Any]) -> list[Any]:
     return results
 
 
-@known_defect("VS-21")
 def test_concurrent_retries_share_one_screening(repo: ScreeningRepository) -> None:
     # Hold both requests just before they write, so neither can see the other's key.
     both_have_read = threading.Barrier(2)
@@ -311,24 +359,21 @@ async def test_record_names_everything_that_produced_the_answers(repo: Screening
         assert answer["question_version"] >= 1
 
 
-def _numbers(value: Any) -> set[float]:
-    """Every number in a nested record. Text is skipped: a timestamp can contain "37.5"."""
-    if isinstance(value, dict):
-        value = list(value.values())
-    if isinstance(value, list | tuple):
-        return set().union(*(_numbers(v) for v in value))
-    return {value} if isinstance(value, int | float) else set()
-
-
-@known_defect("VS-19")
-async def test_facts_behind_a_decision_are_recorded(repo: ScreeningRepository) -> None:
-    owners = make_vendor().owners[0]
-    vendor = make_vendor(owners=(type(owners)("John Bad", 37.5), type(owners)("Jane Owner", 62.5)))
+async def test_stored_inputs_reproduce_the_decision(repo: ScreeningRepository) -> None:
+    owners = (OwnerRecord("John Bad", 37.5), OwnerRecord("Jane Owner", 62.5))
     listed = (SanctionsEntry("John Bad", "CA_SEMA", "individual"),)
-    result = await run_screening(ScreeningCase(vendor=vendor, sanctions=listed), repo)
-    record = repo.get_screening(tenant_id=TENANT, screening_id=result.screening_id)
+    case = ScreeningCase(vendor=make_vendor(owners=owners), sanctions=listed)
+    result = await run_screening(case, repo)
     assert result.decision.reasons == ("R4_LISTED_MINORITY_OWNER",)
-    assert 37.5 in _numbers(record)  # the listed share that triggered R4
+
+    record = repo.get_screening(tenant_id=TENANT, screening_id=result.screening_id)
+    stored = record["decision_input"]
+    assert stored["facts"]["listed_ownership_pct"] == 37.5
+    stored["facts"]["pack_review_reasons"] = tuple(stored["facts"]["pack_review_reasons"])
+    replayed = evaluate_policy(
+        Facts(**stored["facts"]), Signals(**stored["signals"]), auto_pass=stored["auto_pass"]
+    )
+    assert replayed == result.decision
 
 
 async def test_every_state_change_leaves_an_audit_event(repo: ScreeningRepository) -> None:

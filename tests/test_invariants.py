@@ -10,7 +10,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
-from support import ScreeningCase, known_defect, make_document, make_vendor, run_screening
+from support import ScreeningCase, make_document, make_vendor, run_screening
 from vendor_screening.core import (
     CORE_QUESTIONS,
     DEFAULT_THRESHOLDS,
@@ -31,7 +31,11 @@ from vendor_screening.core import (
     expand_choice_questions_with_reversal,
     validate_answer_probabilities,
 )
-from vendor_screening.evidence import OwnerRecord, SanctionsEntry
+from vendor_screening.evidence import (
+    LocalSanctionsMatcher,
+    OwnerRecord,
+    SanctionsEntry,
+)
 from vendor_screening.models import StubDecisionModel
 
 counts = st.integers(min_value=0, max_value=3)
@@ -281,21 +285,17 @@ async def test_name_formatting_does_not_hide_a_listed_company(legal_name: str) -
     assert result.decision.reasons == ("R3_OPEN_LIST_CANDIDATE",)
 
 
-@given(st.floats(0.001, 100))
+@given(st.floats(0, 100, exclude_min=True))
 async def test_ownership_threshold_is_exact(stake: float) -> None:
     owners = (OwnerRecord("John Bad", stake), OwnerRecord("Jane Owner", 100 - stake))
     entry = SanctionsEntry("John Bad", "CA_SEMA", "individual")
     result = await run_screening(
         ScreeningCase(vendor=make_vendor(owners=owners), sanctions=(entry,))
     )
-    # Totals are rounded to four decimals, so skip values that round up to the limit.
-    if stake >= 50:
-        assert result.decision.outcome == Outcome.BLOCK
-    elif stake < 49.9999:
-        assert result.decision.outcome == Outcome.REVIEW
+    expected = Outcome.BLOCK if stake >= 50 else Outcome.REVIEW
+    assert result.decision.outcome == expected
 
 
-@known_defect("VS-28")
 async def test_any_listed_stake_is_reviewed_however_small() -> None:
     owners = (OwnerRecord("John Bad", 0.00001), OwnerRecord("Jane Owner", 99.99999))
     entry = SanctionsEntry("John Bad", "CA_SEMA", "individual")
@@ -303,3 +303,23 @@ async def test_any_listed_stake_is_reviewed_however_small() -> None:
         ScreeningCase(vendor=make_vendor(owners=owners), sanctions=(entry,))
     )
     assert result.decision.outcome == Outcome.REVIEW
+
+
+async def test_listed_stakes_are_summed_exactly() -> None:
+    """16.7 + 33.3 must reach 50, although their floating-point sum depends on order."""
+    stakes = {"A Bad": 16.7, "B Bad": 33.3, "Jane Owner": 50.0}
+    entries = tuple(SanctionsEntry(n, "CA_SEMA", "individual") for n in ("A Bad", "B Bad"))
+    vendor = make_vendor(owners=tuple(OwnerRecord(n, pct) for n, pct in stakes.items()))
+    result = await run_screening(ScreeningCase(vendor=vendor, sanctions=entries))
+    assert result.decision.reasons == ("R2_LISTED_OWNERSHIP",)
+
+
+@given(st.text(max_size=20), st.text(max_size=20))
+async def test_any_text_can_be_screened_as_a_name(vendor_name: str, listed: str) -> None:
+    """Unusual names must never crash matching, and an unreadable one must not look clean."""
+    vendor = make_vendor(legal_name=vendor_name)
+    result = await LocalSanctionsMatcher((SanctionsEntry(listed, "CA_SEMA"),)).check(
+        vendor, lists=("CA_SEMA",)
+    )
+    if not any(c.isalnum() for c in vendor_name):
+        assert result.open_list_candidates > 0

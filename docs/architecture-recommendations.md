@@ -58,7 +58,7 @@ This document reviews the attached design specification (`docs/design-spec.md`) 
 ## 10. Production Infrastructure Next Steps (`Recommended for Production`)
 
 1. **Durable Job Queue for Step 1–6 Execution & Re-screening:** Replace FastAPI `BackgroundTasks` with a durable queue (Temporal, Celery, or Postgres-backed worker like Procrastinate/River) with deduplicated re-screening triggers (sanctions list diff, document expiry cron, vendor update events).
-2. **Gateway OIDC/JWT Auth + mTLS:** Replace header extraction in `api/auth.py` with verified OIDC/JWT tokens from the host identity provider and enforce RBAC claims (`reviewer`, `compliance_officer`, `compliance_owner`).
+2. **Key rotation + mTLS:** `api/auth.py` verifies tokens with one configured key. Fetch keys from the identity provider's JWKS endpoint so they can rotate without a restart.
 3. **Database Migrations & Partitioned Retention:** Manage PostgreSQL schema evolution with Alembic, partition `screenings`/`answers`/`audit_events` by `created_at` month for retention-compliant purging without violating append-only triggers.
 4. **Live Sanctions & Registry Connectors + Circuit Breakers:** Implement production adapters for CA SEMA / US OFAC / EU CFSP / UN SC feeds with cryptographic feed checksums and automated freshness alerts before the 24h staleness threshold triggers `R16`.
 5. **Observability:** Emit structured OpenTelemetry spans and Prometheus metrics (per-provider latency, refusal rate, order-inconsistency rate, review queue SLA age, and unexpected-version alerts).

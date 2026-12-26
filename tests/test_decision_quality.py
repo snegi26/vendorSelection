@@ -11,7 +11,6 @@ from support import (
     IN_A_YEAR,
     SOFTWARE_PACK,
     ScreeningCase,
-    known_defect,
     make_article,
     make_document,
     make_vendor,
@@ -41,19 +40,14 @@ FOOD_PACK = PackRegistry.load_builtin().get("food-trade@1")
         ("Example Hosting", "Example Hosting Ltd."),
         ("Example Hosting", "Exampel Hosting"),
         ("Example Hosting", "Example-Hosting Inc"),
-        pytest.param("Рога и Копыта", "Рога и Копыта", marks=known_defect("VS-03"), id="cyrillic"),
-        pytest.param("中国某某公司", "中国某某公司", marks=known_defect("VS-03"), id="chinese"),
-        pytest.param("شركة المثال", "شركة المثال", marks=known_defect("VS-03"), id="arabic"),
-        pytest.param(
-            "Societe Generique", "Société Générique", marks=known_defect("VS-04"), id="accents"
-        ),
-        pytest.param(
-            "Example Hosting", "Hosting Example", marks=known_defect("VS-04"), id="word-order"
-        ),
+        pytest.param("Рога и Копыта", "Рога и Копыта", id="cyrillic"),
+        pytest.param("中国某某公司", "中国某某公司", id="chinese"),
+        pytest.param("شركة المثال", "شركة المثال", id="arabic"),
+        pytest.param("Societe Generique", "Société Générique", id="accents"),
+        pytest.param("Example Hosting", "Hosting Example", id="word-order"),
         pytest.param(
             "Example Hosting",
             "Example Hosting International Group",
-            marks=known_defect("VS-04"),
             id="extended",
         ),
     ],
@@ -74,8 +68,8 @@ async def test_listed_company_variants_reach_review(listed: str, vendor_name: st
         "John Bad",
         "john  bad",
         "Jon Bad",
-        pytest.param("BAD, John", marks=known_defect("VS-04"), id="surname-first"),
-        pytest.param("John Quincy Bad", marks=known_defect("VS-04"), id="middle-name"),
+        pytest.param("BAD, John", id="surname-first"),
+        pytest.param("John Quincy Bad", id="middle-name"),
     ],
 )
 async def test_listed_person_variants_reach_review(director: str) -> None:
@@ -86,6 +80,34 @@ async def test_listed_person_variants_reach_review(director: str) -> None:
         )
     )
     assert "R3_OPEN_LIST_CANDIDATE" in result.decision.reasons
+
+
+@pytest.mark.parametrize("owner", ["Jöhn Bad", "Bad John", "John Quincy Bad"])
+async def test_only_an_identical_owner_name_can_block(owner: str) -> None:
+    """A looser match on a majority owner goes to a person instead of blocking."""
+    result = await run_screening(
+        ScreeningCase(
+            vendor=make_vendor(owners=(OwnerRecord(owner, 100.0),)),
+            sanctions=(SanctionsEntry("John Bad", "CA_SEMA", "individual"),),
+        )
+    )
+    assert result.decision.reasons == ("R3_OPEN_LIST_CANDIDATE",)
+
+
+async def test_owners_with_non_latin_names_are_counted_separately() -> None:
+    owners = (OwnerRecord("Иван Петров", 50.0), OwnerRecord("Анна Смирнова", 50.0))
+    result = await run_screening(ScreeningCase(vendor=make_vendor(owners=owners)))
+    assert result.decision.outcome == Outcome.PASS
+
+
+async def test_invisible_characters_do_not_hide_a_listed_name() -> None:
+    result = await run_screening(
+        ScreeningCase(
+            vendor=make_vendor(legal_name="Exa\u200bmple Hos\u00adting"),
+            sanctions=(SanctionsEntry("Example Hosting", "CA_SEMA"),),
+        )
+    )
+    assert result.decision.reasons == ("R3_OPEN_LIST_CANDIDATE",)
 
 
 async def test_listed_alias_reaches_review() -> None:
@@ -107,11 +129,10 @@ async def test_unrelated_listed_names_do_not_stop_a_clean_vendor() -> None:
     assert result.decision.outcome == Outcome.PASS
 
 
-@known_defect("VS-05")
 async def test_required_list_that_was_never_loaded_is_not_clean() -> None:
     # The pack requires CA_SEMA, US_OFAC, EU_CFSP and UN_SC; only one has any data.
     result = await run_screening(
-        ScreeningCase(sanctions=(SanctionsEntry("Someone Else", "CA_SEMA"),))
+        ScreeningCase(sanctions=(SanctionsEntry("Someone Else", "CA_SEMA"),), loaded_lists=())
     )
     assert result.decision.outcome == Outcome.REVIEW
 
@@ -150,9 +171,9 @@ async def test_ordinary_food_import_passes() -> None:
     [
         "IR",
         "ir",
-        pytest.param("Iran", marks=known_defect("VS-06")),
-        pytest.param("IRN", marks=known_defect("VS-06")),
-        pytest.param("IR ", marks=known_defect("VS-06"), id="trailing-space"),
+        "Iran",
+        "IRN",
+        pytest.param("IR ", id="trailing-space"),
     ],
 )
 async def test_high_risk_trade_country_never_passes(field: str, country: str) -> None:
@@ -165,9 +186,10 @@ async def test_high_risk_trade_country_never_passes(field: str, country: str) ->
     [
         "palm_oil",
         "PALM_OIL",
-        pytest.param("Palm Oil", marks=known_defect("VS-09")),
-        pytest.param("palm-oil", marks=known_defect("VS-09")),
-        pytest.param("cocoa beans", marks=known_defect("VS-09")),
+        "Palm Oil",
+        "palm-oil",
+        "cocoa beans",
+        "Soybeans",
     ],
 )
 async def test_deforestation_commodity_is_always_reviewed(commodity: str) -> None:
@@ -190,7 +212,6 @@ async def test_trade_pack_without_trade_details_goes_to_review() -> None:
     ],
     ids=lambda r: f"{r['field']}-{r['operator']}",
 )
-@known_defect("VS-18")
 def test_pack_rule_that_can_never_fire_is_rejected(rule: dict[str, Any]) -> None:
     raw = PackRegistry.load_builtin().get(SOFTWARE_PACK).model_dump(mode="json")
     rejected = False
@@ -267,7 +288,6 @@ async def test_news_escalates_by_relevance_and_severity(
 
 
 @pytest.mark.parametrize("kind", ["import_permit", "forced_labour_attestation"])
-@known_defect("VS-23")
 async def test_required_permit_without_any_expiry_date_goes_to_review(kind: str) -> None:
     vendor = _trade_vendor()
     documents = [
@@ -278,7 +298,6 @@ async def test_required_permit_without_any_expiry_date_goes_to_review(kind: str)
     assert result.decision.outcome == Outcome.REVIEW
 
 
-@known_defect("VS-24")
 def test_pack_cannot_redefine_a_core_document_type() -> None:
     raw = PackRegistry.load_builtin().get(SOFTWARE_PACK).model_dump(mode="json")
     rejected = False

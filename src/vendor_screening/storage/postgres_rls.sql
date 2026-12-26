@@ -1,5 +1,7 @@
 -- Production PostgreSQL schema with Row-Level Security (RLS),
 -- composite tenant foreign keys, transactional outbox, and append-only audit triggers.
+-- Safe to run again after an upgrade. Run it as the table owner. The service itself must connect
+-- as a different role that is not a superuser and has no BYPASSRLS.
 
 CREATE TABLE IF NOT EXISTS screenings (
     screening_id TEXT NOT NULL,
@@ -16,10 +18,16 @@ CREATE TABLE IF NOT EXISTS screenings (
     mode TEXT NOT NULL,
     valid_until TIMESTAMPTZ,
     decided_by TEXT,
+    expiry_days INTEGER,
+    decision_input_json JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at TIMESTAMPTZ,
     PRIMARY KEY (tenant_id, screening_id)
 );
+
+ALTER TABLE screenings ADD COLUMN IF NOT EXISTS expiry_days INTEGER;
+ALTER TABLE screenings ADD COLUMN IF NOT EXISTS decision_input_json JSONB;
+CREATE INDEX IF NOT EXISTS ix_screenings_tenant_vendor ON screenings (tenant_id, vendor_ref);
 
 CREATE TABLE IF NOT EXISTS evidence (
     evidence_id TEXT NOT NULL,
@@ -150,12 +158,22 @@ BEGIN
     LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', tbl);
         EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', tbl);
+        EXECUTE format('DROP POLICY IF EXISTS tenant_isolation_%I ON %I', tbl, tbl);
         EXECUTE format(
             'CREATE POLICY tenant_isolation_%I ON %I USING (tenant_id = current_setting(''app.tenant_id'', true)) WITH CHECK (tenant_id = current_setting(''app.tenant_id'', true))',
             tbl, tbl
         );
     END LOOP;
 END $$;
+
+-- Recovery and webhook delivery must find work before they know its tenant. They may read these two
+-- tables across tenants, and must then act as one tenant to change anything.
+DROP POLICY IF EXISTS maintenance_read_screenings ON screenings;
+CREATE POLICY maintenance_read_screenings ON screenings
+    FOR SELECT USING (current_setting('app.maintenance', true) = 'on');
+DROP POLICY IF EXISTS maintenance_read_outbox_events ON outbox_events;
+CREATE POLICY maintenance_read_outbox_events ON outbox_events
+    FOR SELECT USING (current_setting('app.maintenance', true) = 'on');
 
 -- Enforce append-only immutability on evidence, answers, and audit_events
 CREATE OR REPLACE FUNCTION reject_audit_mutation() RETURNS TRIGGER AS $$
@@ -164,14 +182,14 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER trg_evidence_append_only
+CREATE OR REPLACE TRIGGER trg_evidence_append_only
     BEFORE UPDATE OR DELETE ON evidence
     FOR EACH ROW EXECUTE FUNCTION reject_audit_mutation();
 
-CREATE TRIGGER trg_answers_append_only
+CREATE OR REPLACE TRIGGER trg_answers_append_only
     BEFORE UPDATE OR DELETE ON answers
     FOR EACH ROW EXECUTE FUNCTION reject_audit_mutation();
 
-CREATE TRIGGER trg_audit_events_append_only
+CREATE OR REPLACE TRIGGER trg_audit_events_append_only
     BEFORE UPDATE OR DELETE ON audit_events
     FOR EACH ROW EXECUTE FUNCTION reject_audit_mutation();

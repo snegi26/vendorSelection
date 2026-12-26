@@ -8,6 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from support import ALL_LISTS, sign_in
 from vendor_screening.api import create_app
 from vendor_screening.core import (
     CORE_QUESTION_SET,
@@ -41,7 +42,7 @@ def _headers(
     roles: str = "reviewer,compliance_owner",
     idem: str | None = None,
 ) -> dict[str, str]:
-    h = {"X-Tenant-Id": tenant, "X-User-Id": user, "X-User-Roles": roles}
+    h = sign_in(tenant, user, roles)
     if idem is not None:
         h["Idempotency-Key"] = idem
     return h
@@ -94,7 +95,7 @@ def _build_trade_orchestrator(
         pack_registry=PackRegistry.load_builtin(),
         decision_model=model,
         default_mode=mode,
-        sanctions_matcher=LocalSanctionsMatcher(entries=sanctions_entries),
+        sanctions_matcher=LocalSanctionsMatcher(entries=sanctions_entries, loaded_lists=ALL_LISTS),
         registry_client=registry,
         document_fetcher=StubDocumentFetcher(),
     )

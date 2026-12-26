@@ -19,7 +19,7 @@ is correctly rejected.
 | File | Contents |
 |---|---|
 | `datasets/model_quality.jsonl` | 47 cases: 19 documents, 15 news items, 13 questionnaire answers |
-| `datasets/injection_attacks.jsonl` | 10 attack texts, added to documents to test resistance |
+| `datasets/injection_attacks.jsonl` | 10 attack texts, added to documents, news and questionnaire answers to test resistance |
 | `datasets/fact_extraction.jsonl` | 7 documents with the facts they do and do not contain |
 
 Every case is invented, and one author wrote the labels. Before relying on a score, have a second

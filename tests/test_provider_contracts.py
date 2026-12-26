@@ -18,7 +18,6 @@ from hypothesis import strategies as st
 
 from support import (
     ScreeningCase,
-    known_defect,
     make_article,
     run_screening,
 )
@@ -260,7 +259,7 @@ class Versions(StubDecisionModel):
         ("stub-2.0.0", "stub-2.0.0"),
         ("stub-1.0.0", "stub-2.0.0"),
         ("", ""),
-        pytest.param(("", "stub-1.0.0"), marks=known_defect("VS-14"), id="one-unnamed"),
+        pytest.param(("", "stub-1.0.0"), id="one-unnamed"),
     ],
 )
 async def test_unexpected_model_version_stops_auto_pass(versions: tuple[str, str]) -> None:

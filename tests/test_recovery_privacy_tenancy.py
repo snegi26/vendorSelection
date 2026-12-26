@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from support import sign_in
 from vendor_screening.api import create_app
 from vendor_screening.core import CalibrationProfile, Outcome, PolicyDecision, ScreeningMode
 from vendor_screening.evidence import (
@@ -98,12 +99,7 @@ def _finish(repo: ScreeningRepository, screening_id: str, decision: PolicyDecisi
 
 def test_crash_through_the_api_reaches_a_reviewer(repo: ScreeningRepository) -> None:
     app = create_app(orchestrator=_orchestrator(repo, sanctions_matcher=BrokenMatcher()))
-    headers = {
-        "X-Tenant-Id": TENANT,
-        "X-User-Id": "u",
-        "X-User-Roles": "reviewer",
-        "Idempotency-Key": "1",
-    }
+    headers = sign_in(TENANT, "u", "reviewer") | {"Idempotency-Key": "1"}
     body = {
         "vendor_ref": "v",
         "pack": "software-services@3",

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, select, update
+from sqlalchemy import Engine, create_engine, exists, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from vendor_screening.core.types import (
@@ -33,6 +36,7 @@ from vendor_screening.storage.models import (
     VendorClearanceRow,
 )
 
+_OPEN_REVIEW = ("open", "escalated")
 _UNFINISHED = (RunStatus.PENDING.value, RunStatus.RUNNING.value)
 
 
@@ -86,8 +90,35 @@ class ScreeningRepository:
     def from_url(cls, database_url: str) -> ScreeningRepository:
         connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
         engine = create_engine(database_url, future=True, connect_args=connect_args)
-        Base.metadata.create_all(engine)
+        # On PostgreSQL the tables come from postgres_rls.sql. Creating them here would leave
+        # them without row-level security.
+        if engine.dialect.name != "postgresql":
+            Base.metadata.create_all(engine)
         return cls(engine)
+
+    @contextmanager
+    def _transaction(self, tenant_id: str | None) -> Iterator[Session]:
+        """One transaction acting as ``tenant_id``, which row-level security also enforces.
+
+        ``None`` is for maintenance work, which may only read, and only where the schema allows.
+        """
+        with self._session_factory() as session, session.begin():
+            if self.engine.dialect.name == "postgresql":
+                name, value = (
+                    ("app.maintenance", "on") if tenant_id is None else ("app.tenant_id", tenant_id)
+                )
+                session.execute(select(func.set_config(name, value, True)))
+            yield session
+
+    def _lock_vendor(self, session: Session, tenant_id: str, vendor_ref: str) -> None:
+        """Let one transaction at a time change a vendor's clearance.
+
+        SQLite needs no lock: it allows one writer, and the flush makes this transaction it.
+        """
+        session.flush()
+        if self.engine.dialect.name == "postgresql":
+            key = json.dumps([tenant_id, vendor_ref])
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 
     def create_or_get_screening(
         self,
@@ -107,8 +138,43 @@ class ScreeningRepository:
 
         Returns ``(screening_id, created)`` where ``created=False`` on idempotent replay.
         """
+
+        def create() -> tuple[str, bool]:
+            return self._create_screening(
+                tenant_id=tenant_id,
+                idempotency_key=idempotency_key,
+                request_hash=request_hash,
+                vendor_ref=vendor_ref,
+                pack_version=pack_version,
+                risk_tier=risk_tier,
+                policy_version=policy_version,
+                trigger=trigger,
+                mode=mode,
+                actor=actor,
+            )
+
+        try:
+            return create()
+        except IntegrityError:
+            # Another request with the same key committed first, so this one is a replay of it.
+            return create()
+
+    def _create_screening(
+        self,
+        *,
+        tenant_id: str,
+        idempotency_key: str,
+        request_hash: str,
+        vendor_ref: str,
+        pack_version: str,
+        risk_tier: str,
+        policy_version: str,
+        trigger: str,
+        mode: ScreeningMode,
+        actor: str,
+    ) -> tuple[str, bool]:
         now = datetime.now(UTC)
-        with self._session_factory() as session, session.begin():
+        with self._transaction(tenant_id) as session:
             existing_key = session.get(IdempotencyKeyRow, (tenant_id, idempotency_key))
             if existing_key is not None:
                 if existing_key.request_hash != request_hash:
@@ -178,6 +244,7 @@ class ScreeningRepository:
         answer_records: list[AnswerAuditRecord],
         actor: str = "system:policy",
         failure: str | None = None,
+        decision_input: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Atomically persist screening outcome, evidence, answers, review, clearance, and outbox.
 
@@ -186,6 +253,11 @@ class ScreeningRepository:
         - Shadow mode records outcomes and evidence/answers but changes NOTHING in live
           clearances or human review queues.
         - A screening finishes once. A slow run cannot overwrite an outcome already recorded.
+        - Only the vendor's newest finished screening sets its clearance. An older run that
+          finishes later is recorded, but changes no clearance and opens no review.
+
+        ``expiry_days`` is the pack's limit. It also caps a later reviewer's approval.
+        ``decision_input`` is what the policy was given, kept so the decision can be recomputed.
 
         ``failure`` names the error when the run crashed; the run is then marked failed.
         """
@@ -197,7 +269,7 @@ class ScreeningRepository:
             now + timedelta(days=expiry_days) if decision.outcome == Outcome.PASS else None
         )
 
-        with self._session_factory() as session, session.begin():
+        with self._transaction(tenant_id) as session:
             row = session.execute(
                 select(ScreeningRow).where(
                     ScreeningRow.tenant_id == tenant_id,
@@ -226,6 +298,10 @@ class ScreeningRepository:
             row.risk_tier = risk_tier
             row.policy_version = decision.policy_version
             row.valid_until = valid_until
+            row.expiry_days = expiry_days
+            row.decision_input_json = (
+                json.dumps(decision_input, sort_keys=True) if decision_input is not None else None
+            )
             row.decided_by = actor
             row.completed_at = now
 
@@ -262,7 +338,12 @@ class ScreeningRepository:
                 )
 
             review_id: str | None = None
+            superseded = False
             if mode != ScreeningMode.SHADOW:
+                self._lock_vendor(session, tenant_id, row.vendor_ref)
+                superseded = self._newer_screening_finished(session, row)
+            if mode != ScreeningMode.SHADOW and not superseded:
+                self._close_older_reviews(session, row, now)
                 if decision.outcome == Outcome.REVIEW:
                     review_id = f"rev_{uuid.uuid4().hex[:16]}"
                     session.add(
@@ -326,6 +407,7 @@ class ScreeningRepository:
                     "mode": mode.value,
                     "review_id": review_id,
                     "failure": failure,
+                    "superseded": superseded,
                 },
                 created_at=now,
             )
@@ -339,7 +421,7 @@ class ScreeningRepository:
 
     def list_unfinished_screenings(self, *, created_before: datetime) -> list[tuple[str, str]]:
         """Return ``(tenant_id, screening_id)`` for runs that started but never finished."""
-        with self._session_factory() as session:
+        with self._transaction(None) as session:
             rows = session.execute(
                 select(ScreeningRow.tenant_id, ScreeningRow.screening_id)
                 .where(
@@ -351,7 +433,7 @@ class ScreeningRepository:
             return [(r.tenant_id, r.screening_id) for r in rows]
 
     def get_screening(self, *, tenant_id: str, screening_id: str) -> dict[str, Any]:
-        with self._session_factory() as session:
+        with self._transaction(tenant_id) as session:
             row = session.execute(
                 select(ScreeningRow).where(
                     ScreeningRow.tenant_id == tenant_id,
@@ -390,6 +472,9 @@ class ScreeningRepository:
                 "secondary_reasons": json.loads(row.secondary_reasons_json),
                 "risk_tier": row.risk_tier,
                 "policy_version": row.policy_version,
+                "decision_input": (
+                    json.loads(row.decision_input_json) if row.decision_input_json else None
+                ),
                 "trigger": row.trigger,
                 "mode": row.mode,
                 "valid_until": row.valid_until.isoformat() if row.valid_until else None,
@@ -444,7 +529,7 @@ class ScreeningRepository:
     ) -> Clearance:
         """Compute current vendor clearance with dynamic expiry enforcement."""
         check_time = now or datetime.now(UTC)
-        with self._session_factory() as session:
+        with self._transaction(tenant_id) as session:
             row = session.get(VendorClearanceRow, (tenant_id, vendor_ref))
             if row is None:
                 return Clearance(
@@ -481,12 +566,12 @@ class ScreeningRepository:
             )
 
     def list_open_reviews(self, *, tenant_id: str) -> list[dict[str, Any]]:
-        with self._session_factory() as session:
+        with self._transaction(tenant_id) as session:
             rows = session.execute(
                 select(ReviewRow)
                 .where(
                     ReviewRow.tenant_id == tenant_id,
-                    ReviewRow.status.in_(["open", "escalated"]),
+                    ReviewRow.status.in_(_OPEN_REVIEW),
                 )
                 .order_by(ReviewRow.due_at.asc())
             ).scalars().all()
@@ -519,6 +604,8 @@ class ScreeningRepository:
         - A reviewer may only decide ``pass`` or ``block`` on a screening in ``review``.
         - Nobody may override an automated ``block`` via the review endpoint.
         - Notes and named reviewer identity are mandatory.
+        - A review only counts while its screening is the vendor's newest finished one.
+        - A pass lasts ``expiry_days`` or the pack's limit, whichever is shorter.
         """
         if decision not in (Outcome.PASS, Outcome.BLOCK):
             raise InvalidReviewActionError("Reviewer decision must be 'pass' or 'block'.")
@@ -528,7 +615,7 @@ class ScreeningRepository:
             raise InvalidReviewActionError("Reviewer rationale notes are required.")
 
         now = datetime.now(UTC)
-        with self._session_factory() as session, session.begin():
+        with self._transaction(tenant_id) as session:
             review = session.execute(
                 select(ReviewRow).where(
                     ReviewRow.tenant_id == tenant_id,
@@ -537,7 +624,10 @@ class ScreeningRepository:
             ).scalar_one_or_none()
             if review is None:
                 raise NotFoundError(f"Review {review_id} not found")
-            if review.status not in ("open", "escalated"):
+            # Read the status again under the lock: a newer screening may have just closed it.
+            self._lock_vendor(session, tenant_id, review.vendor_ref)
+            session.refresh(review)
+            if review.status not in _OPEN_REVIEW:
                 raise InvalidReviewActionError(f"Review {review_id} is already {review.status}.")
 
             screening = session.execute(
@@ -553,12 +643,19 @@ class ScreeningRepository:
                     "correct source data and re-screen."
                 )
 
+            if self._newer_screening_finished(session, screening):
+                raise InvalidReviewActionError(
+                    f"Review {review_id} is out of date: the vendor has a newer screening."
+                )
+
             review.status = "decided"
             review.decision = decision.value
             review.decided_by = reviewer
             review.notes = notes.strip()
             review.decided_at = now
 
+            if screening.expiry_days is not None:
+                expiry_days = min(expiry_days, screening.expiry_days)
             valid_until = now + timedelta(days=expiry_days) if decision == Outcome.PASS else None
             reason_code = (
                 "HUMAN_REVIEW_APPROVED" if decision == Outcome.PASS else "HUMAN_REVIEW_BLOCKED"
@@ -611,7 +708,7 @@ class ScreeningRepository:
         """Escalate overdue open reviews while keeping vendors uncleared."""
         check_time = now or datetime.now(UTC)
         escalated: list[str] = []
-        with self._session_factory() as session, session.begin():
+        with self._transaction(tenant_id) as session:
             rows = session.execute(
                 select(ReviewRow).where(
                     ReviewRow.tenant_id == tenant_id,
@@ -651,7 +748,7 @@ class ScreeningRepository:
                 "injection_passes": profile.evaluation_gates.injection_passes,
                 "review_rate": profile.evaluation_gates.review_rate,
             }
-        with self._session_factory() as session, session.begin():
+        with self._transaction(tenant_id) as session:
             session.merge(
                 CalibrationProfileRow(
                     profile_id=profile.profile_id,
@@ -696,7 +793,7 @@ class ScreeningRepository:
     ) -> CalibrationProfile:
         """Approve a calibration profile with four-eyes separation enforcement."""
         now = datetime.now(UTC)
-        with self._session_factory() as session, session.begin():
+        with self._transaction(tenant_id) as session:
             row = session.execute(
                 select(CalibrationProfileRow).where(
                     CalibrationProfileRow.tenant_id == tenant_id,
@@ -732,7 +829,7 @@ class ScreeningRepository:
         question_set: str,
         language: str,
     ) -> CalibrationProfile | None:
-        with self._session_factory() as session:
+        with self._transaction(tenant_id) as session:
             row = session.execute(
                 select(CalibrationProfileRow)
                 .where(
@@ -748,7 +845,7 @@ class ScreeningRepository:
             return self._row_to_profile(row) if row is not None else None
 
     def list_pending_outbox_events(self, *, tenant_id: str | None = None) -> list[dict[str, Any]]:
-        with self._session_factory() as session:
+        with self._transaction(tenant_id) as session:
             stmt = select(OutboxEventRow).where(OutboxEventRow.status == "pending")
             if tenant_id is not None:
                 stmt = stmt.where(OutboxEventRow.tenant_id == tenant_id)
@@ -764,22 +861,65 @@ class ScreeningRepository:
                 for r in rows
             ]
 
-    def mark_outbox_delivered(self, event_id: str) -> None:
+    def mark_outbox_delivered(self, event_id: str, *, tenant_id: str) -> None:
         now = datetime.now(UTC)
-        with self._session_factory() as session, session.begin():
+        with self._transaction(tenant_id) as session:
             row = session.get(OutboxEventRow, event_id)
-            if row is not None:
+            if row is not None and row.tenant_id == tenant_id:
                 row.status = "delivered"
                 row.attempts += 1
                 row.delivered_at = now
 
-    def mark_outbox_failed(self, event_id: str, *, max_attempts: int = 5) -> None:
-        with self._session_factory() as session, session.begin():
+    def mark_outbox_failed(
+        self, event_id: str, *, tenant_id: str, max_attempts: int = 5
+    ) -> None:
+        with self._transaction(tenant_id) as session:
             row = session.get(OutboxEventRow, event_id)
-            if row is not None:
+            if row is not None and row.tenant_id == tenant_id:
                 row.attempts += 1
                 if row.attempts >= max_attempts:
                     row.status = "dead_letter"
+
+    def _newer_screening_finished(self, session: Session, screening: ScreeningRow) -> bool:
+        """Whether a live screening of the same vendor, started later, already has an outcome."""
+        return bool(
+            session.scalar(
+                select(
+                    exists().where(
+                        ScreeningRow.tenant_id == screening.tenant_id,
+                        ScreeningRow.vendor_ref == screening.vendor_ref,
+                        ScreeningRow.screening_id != screening.screening_id,
+                        ScreeningRow.mode != ScreeningMode.SHADOW.value,
+                        ScreeningRow.run_status.not_in(_UNFINISHED),
+                        ScreeningRow.created_at > screening.created_at,
+                    )
+                )
+            )
+        )
+
+    def _close_older_reviews(
+        self, session: Session, screening: ScreeningRow, now: datetime
+    ) -> None:
+        older = session.scalars(
+            select(ReviewRow).where(
+                ReviewRow.tenant_id == screening.tenant_id,
+                ReviewRow.vendor_ref == screening.vendor_ref,
+                ReviewRow.screening_id != screening.screening_id,
+                ReviewRow.status.in_(_OPEN_REVIEW),
+            )
+        ).all()
+        for review in older:
+            review.status = "superseded"
+            self._append_audit(
+                session,
+                tenant_id=screening.tenant_id,
+                entity_type="review",
+                entity_id=review.review_id,
+                action="review_superseded",
+                actor="system:policy",
+                details={"by_screening_id": screening.screening_id},
+                created_at=now,
+            )
 
     def _upsert_clearance_and_outbox(
         self,

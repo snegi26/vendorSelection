@@ -1,13 +1,14 @@
 # Architecture and testing assessment
 
-Based on reading and running the code at `e1662cc`, not on the design spec. `VS-` numbers are listed in `tests/support.py`.
+Based on reading and running the code, not on the design spec. The review of `e1662cc` found 28
+defects. All are fixed, and each has a test that failed before its fix.
 
 ## System under test
 
 ```mermaid
 flowchart LR
-  Host[Host application] -->|"X-Tenant-Id, X-User-Roles headers"| API[FastAPI service]
-  QA[QA workbench, no sign-in] --> API
+  Host[Host application] -->|signed token| API[FastAPI service]
+  QA[QA workbench] -->|signed token with a calibration role| API
   API -->|background task| ORC[Screening orchestrator]
   Packs[Screening packs, YAML] --> ORC
 
@@ -40,10 +41,10 @@ flowchart LR
 |---|---|
 | AI components | A swappable decision model returns probabilities for fixed questions. Fact extraction and cross-reading are designed as LLM steps but are stubs. |
 | Deterministic logic | `core/policy.py` alone decides. Only R1 (list match) and R2 (listed ownership of 50% or more) block. A pass needs every check to be clean. |
-| Persistence | SQLAlchemy, SQLite by default. A Postgres script adds row-level security but does not work with the app (VS-08). |
-| Tenant isolation | Every query filters by tenant. The tenant itself comes from an unverified header (VS-07). |
-| Audit | Outcome, audit event and outbox event commit together. Model answers are stored; facts are not (VS-19). |
-| Privacy | Emails, phone and account numbers and known people are redacted before the decision model, but not before the LLM steps (VS-12). |
+| Persistence | SQLAlchemy, SQLite by default. A Postgres script adds row-level security, and the app sets the tenant in every transaction. |
+| Tenant isolation | Every query filters by tenant. The tenant comes from a verified token. |
+| Audit | Outcome, audit event and outbox event commit together. Model answers and the policy's inputs are stored, so a decision can be recomputed. |
+| Privacy | Emails, phone and account numbers and known people are redacted before any model call. |
 
 ## Testing before this work
 
@@ -53,7 +54,7 @@ architecture test, and adapter tests. Its gaps were in behaviour, not lines:
 - It checked each control on its own, rarely two screenings, two tenants or two requests together.
 - Sanctions names were tested mostly in the form in which they are listed.
 - The Postgres script had never been run.
-- The model benchmark generated its own data and labelled half of it real (VS-20).
+- The model benchmark generated its own data and labelled half of it real.
 - There was no CI on `main`.
 
 ## Maturity
@@ -61,8 +62,8 @@ architecture test, and adapter tests. Its gaps were in behaviour, not lines:
 | Area | Before | Now | What is still missing |
 |---|---|---|---|
 | Policy logic | Strong | Strong, with property-based tests | – |
-| Sanctions matching | Weak | Tested, and shown to fail | Fixes, then real list data |
-| Tenant isolation | Partial | Tested in the app and on Postgres | Verified identity (VS-07), working RLS (VS-08) |
+| Sanctions matching | Weak | Scripts, accents, word order and missing lists handled | Real list data; transliteration; tuning for false matches |
+| Tenant isolation | Partial | Verified identity; tested in the app and on Postgres | Key rotation |
 | Model quality | None | Framework, 47 cases, 10 attacks | A live run, real cases, a second labeller |
 | Provider contracts | Partial | Tested against documented formats | Recorded real responses |
 | Resilience | Partial | Outages, corruption, retries, crashes | Circuit breaker, load test |
@@ -71,19 +72,19 @@ architecture test, and adapter tests. Its gaps were in behaviour, not lines:
 **Overall: the test suite is now at a good level for the deterministic parts, and early for the AI
 parts,** because no live model has been evaluated.
 
-**Production readiness: not ready for automatic passes, and not ready for real tenants.** Shadow mode
-on test data is reasonable today. Assist mode, where a person decides, needs the P0 items first,
-because VS-01 to VS-06 affect what the reviewer sees or what a review does.
+**Production readiness: ready for a pilot in assist mode on test data once real sources are connected,
+and not ready for automatic passes.** Every evidence source is still a stub, and no live model has
+been evaluated.
 
-## Remediation plan
+## Remaining work
 
 | Step | Work | Unlocks |
 |---|---|---|
-| 1 | Merge `fix/run-recovery-privacy-tenancy` after resolving its conflict with `main` (VS-10 to VS-13) | Reliable runs |
-| 2 | VS-01, VS-02: only the newest screening sets clearance | Trustworthy clearances |
-| 3 | VS-03 to VS-06, VS-09: names, missing lists, countries, commodities | Trustworthy sanctions and trade checks |
-| 4 | VS-07, VS-08, VS-17, VS-26: identity, Postgres, workbench | More than one tenant |
-| 5 | VS-14 to VS-16, VS-18, VS-19, and metrics | Assist mode |
-| 6 | Real sources; circuit breaker and parallel calls | Realistic pilot |
-| 7 | Real labelled cases, live evaluation, calibration linked to its report | Automatic passes |
-| 8 | P2 and P3 items | – |
+| 1 | Connect real sanctions lists, registry, news and document sources | Pilot |
+| 2 | Metrics, traces and cost records; circuit breaker; parallel model calls | Pilot under load |
+| 3 | Re-screening triggers, webhook delivery and overdue-review escalation on a schedule | Unattended use |
+| 4 | Real labelled cases, a live evaluation, and calibration linked to its report | Automatic passes |
+| 5 | Database migrations; key rotation; document size limit; language detection | – |
+
+Compliance should also decide whether an owner whose name is identical to a listed name should block
+the vendor at 50% ownership. The code does this today; the spec asks for a confirmed identity first.

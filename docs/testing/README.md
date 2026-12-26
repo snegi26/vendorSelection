@@ -22,7 +22,6 @@ pip install -e ".[dev]"
 ruff check src tests && mypy src
 pytest                                   # layers 1 and 2; layer 3 is skipped
 pytest --cov --cov-report=term-missing   # with coverage
-pytest -rx                               # also list the known defects
 ```
 
 Layer 3 needs a PostgreSQL 16 server used only for tests. Each test gets its own database, and a role
@@ -35,11 +34,9 @@ VENDOR_SCREENING_TEST_POSTGRES_URL=postgresql://postgres@127.0.0.1:55432/postgre
 
 ## Report results
 
-- State the commit, the command, and the passed, failed, skipped and expected-failure counts.
+- State the commit, the command, and the passed, failed and skipped counts.
 - Say so if layer 3 was skipped or layer 4 was not run. Green layers 1 to 3 say nothing about how good
   a real model is.
-- `XPASS(strict)` means a known defect was fixed: remove its mark and its entry in
-  `tests/support.py`.
 - An unexpected failure is a defect in the code or in the test. Decide which before changing either,
   and do not loosen an assertion to make it pass.
 
@@ -63,16 +60,16 @@ provider.
 
 | Path | Purpose |
 |---|---|
-| `tests/support.py`, `tests/conftest.py` | Shared builders, known-defect marks and database fixtures |
+| `tests/support.py`, `tests/conftest.py` | Shared builders, signed test tokens and database fixtures |
 | `tests/test_invariants.py` | Property-based tests of the rules that must always hold |
 | `tests/test_decision_quality.py` | Realistic vendors: name variants, trade rules, missing and conflicting evidence |
 | `tests/test_provider_contracts.py` | Provider formats, outages, corrupted responses, model versions |
 | `tests/test_security_adversarial.py` | Injection, invented evidence, SSRF, privacy, access |
 | `tests/test_storage_integrity.py` | Order of outcomes, concurrency, tenants, audit |
-| `tests/test_postgres_isolation.py` | Row-level security on a real server |
+| `tests/test_postgres_isolation.py` | Row-level security, and the app itself, on a real server |
 | `tests/test_operational_budget.py` | Model calls and request sizes per screening |
 | `tests/test_eval_framework.py` | Checks that the evaluation scores correctly |
-| `tests/test_known_defects.py` | Checks that every known defect has a test |
+| `tests/test_auth_tokens.py` | Which identity tokens are accepted |
 | `tests/fixtures/providers/` | Saved provider responses |
 | `src/vendor_screening/evals/model_quality.py` | The evaluation runner; in the package because it reuses production rules |
 | `evals/` | Datasets and acceptance limits |

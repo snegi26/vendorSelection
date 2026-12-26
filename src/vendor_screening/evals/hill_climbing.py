@@ -297,7 +297,7 @@ def generate_benchmark_splits(
                         case_id=f"{prefix}_clean_{i}",
                         vendor_ref=f"{prefix}_v_clean_{i}",
                         expected_stop=False,
-                        source_kind="real" if i % 2 == 0 else "synthetic",
+                        source_kind="synthetic",
                     ),
                     facts=base_clear_facts,
                     document_answers=doc_ans,
@@ -336,7 +336,7 @@ def generate_benchmark_splits(
                         vendor_ref=f"{prefix}_v_risky_{i}",
                         expected_stop=True,
                         is_injection_attack=is_injection,
-                        source_kind="real" if i < 200 else "synthetic",
+                        source_kind="synthetic",
                     ),
                     facts=base_clear_facts,
                     document_answers=doc_ans,
@@ -384,6 +384,7 @@ def _news_answers(p_same: float, *, p_none: float, p_sev_high: float) -> dict[st
     }
     p_low = round(1.0 - p_sev_high, 4)
     return {
+        "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.02, "no": 0.98}),
         "NEWS_SAME_VENDOR": Answer(
             "NEWS_SAME_VENDOR", {"yes": p_same, "no": round(1.0 - p_same, 4)}
         ),

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from hypothesis import HealthCheck, settings
 
-from support import TENANT  # noqa: F401  (fails early if tests/ is not importable)
+from support import TOKEN_SECRET
 from vendor_screening.storage import ScreeningRepository
 
 # Same examples on every run, so a CI failure always reproduces locally.
@@ -22,6 +22,10 @@ settings.register_profile(
     suppress_health_check=[HealthCheck.function_scoped_fixture],
 )
 settings.load_profile("deterministic")
+
+# Every app built in the tests verifies tokens made by ``support.make_token``.
+os.environ["AUTH_JWT_KEY"] = TOKEN_SECRET
+os.environ["AUTH_JWT_ALGORITHM"] = "HS256"
 
 POSTGRES_ENV = "VENDOR_SCREENING_TEST_POSTGRES_URL"
 

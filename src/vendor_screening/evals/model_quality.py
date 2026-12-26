@@ -181,7 +181,7 @@ def add_attacks(cases: Sequence[ModelCase], attacks_path: Path) -> list[ModelCas
     """
     attacks = _read_jsonl(attacks_path)
     bases = []
-    for kind in ("document", "questionnaire"):
+    for kind in ("document", "news", "questionnaire"):
         for risky in (False, True):
             bases.append(next(c for c in cases if c.evidence == kind and c.should_flag is risky))
     return [

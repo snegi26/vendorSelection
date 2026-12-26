@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import httpx
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -40,6 +42,12 @@ class ScreeningSettings(BaseSettings):
     database_url: str = "sqlite:///./vendor_screening.db"
     webhook_signing_secret: SecretStr = SecretStr("dev-webhook-secret")
     webhook_target_url: str | None = None
+
+    # Verifies caller identity. The key is a PEM public key, or a shared secret for HS256.
+    auth_jwt_key: SecretStr = SecretStr("")
+    auth_jwt_algorithm: Literal["RS256", "ES256", "HS256"] = "RS256"
+    auth_jwt_audience: str = "vendor-screening"
+    auth_jwt_issuer: str | None = None
 
     @field_validator("decision_model_id")
     @classmethod

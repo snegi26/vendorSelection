@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from support import sign_in
 from vendor_screening.api import (
     WebhookDispatcher,
     create_app,
@@ -64,7 +65,7 @@ def _headers(
     roles: str = "reviewer,compliance_owner",
     idem: str | None = None,
 ) -> dict[str, str]:
-    h = {"X-Tenant-Id": tenant, "X-User-Id": user, "X-User-Roles": roles}
+    h = sign_in(tenant, user, roles)
     if idem is not None:
         h["Idempotency-Key"] = idem
     return h
@@ -126,7 +127,8 @@ async def test_evidence_quote_empty_sanctions_candidates_and_stubs() -> None:
         directors=("Ivan Suspect",),
     )
     sres = await matcher.check(vendor, lists=("CA_SEMA", "US_OFAC"))
-    assert sres.open_list_candidates == 2
+    # The company, the director, and the owner whose blank name cannot be checked.
+    assert sres.open_list_candidates == 3
     assert any(m.subject_role == "director" and m.match_type == "confirmed" for m in sres.matches)
 
     # StubDocumentFetcher URI lookup & FileNotFoundError
@@ -553,6 +555,12 @@ def test_api_auth_validation_rbac_and_workbench_and_hill_climbing(tmp_path: Path
         # Missing auth headers -> 401
         assert client.get("/v1/packs").status_code == 401
         assert client.get("/v1/packs", headers={"X-Tenant-Id": "t1"}).status_code == 401
+        assert (
+            client.post(
+                "/v1/workbench/test-model", headers=_headers(roles="reviewer"), json={}
+            ).status_code
+            == 403
+        )
 
         # Missing Idempotency-Key -> 400
         base_body = {
@@ -617,6 +625,7 @@ def test_api_auth_validation_rbac_and_workbench_and_hill_climbing(tmp_path: Path
 
         dry_clean = client.post(
             "/v1/workbench/test-model",
+            headers=_headers(),
             json={
                 "pack": "food-trade@1",
                 "model_profile": "stub_clean",
@@ -633,6 +642,7 @@ def test_api_auth_validation_rbac_and_workbench_and_hill_climbing(tmp_path: Path
 
         dry_biased = client.post(
             "/v1/workbench/test-model",
+            headers=_headers(),
             json={
                 "pack": "software-services@3",
                 "model_profile": "stub_order_biased",
@@ -644,12 +654,16 @@ def test_api_auth_validation_rbac_and_workbench_and_hill_climbing(tmp_path: Path
         assert dry_biased.json()["decision"]["outcome"] == "review"
 
         assert (
-            client.post("/v1/workbench/test-model", json={"pack": "missing@1"}).status_code == 400
+            client.post(
+                "/v1/workbench/test-model", headers=_headers(), json={"pack": "missing@1"}
+            ).status_code
+            == 400
         )
 
         # Workbench Hill-Climbing API
         hc_resp = client.post(
             "/v1/workbench/hill-climb",
+            headers=_headers(),
             json={"seed": 42, "clean_per_split": 80, "risky_per_split": 310, "max_rounds": 3},
         )
         assert hc_resp.status_code == 200

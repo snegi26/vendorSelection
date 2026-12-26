@@ -7,13 +7,13 @@ one thing and any change in outcome is attributable to it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-import pytest
+import jwt
 
 from vendor_screening.core import (
     CORE_QUESTION_SET,
@@ -72,6 +72,35 @@ def make_article(text: str = "Routine news.", *, evidence_id: str = "news-1") ->
     )
 
 
+# Every list any built-in pack requires. Pass it to a matcher whose lists are meant to be loaded.
+ALL_LISTS = frozenset(
+    name
+    for packs in [PackRegistry.load_builtin()]
+    for pack_id in packs.list_ids()
+    for name in packs.get(pack_id).sanctions_lists
+)
+
+TOKEN_SECRET = "test-only-secret-that-signs-nothing-real"  # conftest.py configures the app with it
+
+
+def make_token(*, secret: str = TOKEN_SECRET, algorithm: str = "HS256", **claims: Any) -> str:
+    base = {
+        "sub": "user-1",
+        "tenant_id": TENANT,
+        "roles": [],
+        "aud": "vendor-screening",
+        "exp": datetime.now(UTC) + timedelta(minutes=5),
+    }
+    kept = {k: v for k, v in (base | claims).items() if v is not None}
+    return jwt.encode(kept, secret, algorithm=algorithm)
+
+
+def sign_in(tenant: str = TENANT, user: str = "user-1", roles: str = "") -> dict[str, str]:
+    """Request headers for a signed-in user. ``roles`` is comma-separated."""
+    names = [r for r in roles.split(",") if r]
+    return {"Authorization": f"Bearer {make_token(tenant_id=tenant, sub=user, roles=names)}"}
+
+
 @dataclass
 class ScreeningCase:
     """One end-to-end screening. Every default is the passing value."""
@@ -81,6 +110,7 @@ class ScreeningCase:
     questionnaire: Sequence[QuestionnaireItem] = ()
     news: Sequence[NewsArticle] = ()
     sanctions: Sequence[SanctionsEntry] = ()
+    loaded_lists: Collection[str] = ALL_LISTS
     matcher: SanctionsMatcher | None = None
     registry: RegistryRecord | None = None
     model: DecisionModel = field(default_factory=StubDecisionModel)
@@ -118,7 +148,8 @@ def build_orchestrator(case: ScreeningCase, repo: ScreeningRepository) -> Screen
     packs.register(pack)
     registry = case.registry or RegistryRecord(verified=True, owners=case.vendor.owners)
     parts: dict[str, Any] = {
-        "sanctions_matcher": case.matcher or LocalSanctionsMatcher(entries=tuple(case.sanctions)),
+        "sanctions_matcher": case.matcher
+        or LocalSanctionsMatcher(tuple(case.sanctions), loaded_lists=case.loaded_lists),
         "registry_client": StubRegistryClient({case.vendor.legal_name: registry}),
         "news_client": StubNewsClient({case.vendor.vendor_ref: list(case.news)}),
     }
@@ -175,43 +206,4 @@ async def run_screening(
             documents=tuple(case.documents),
             questionnaire=tuple(case.questionnaire),
         ),
-    )
-
-
-# --- Known defects -----------------------------------------------------------------------
-# A test marked with ``known_defect`` states the behaviour the spec requires and fails today.
-# The marks are strict: fixing a defect turns its test into an error until the mark is removed,
-# and only a failed assertion counts, so an unrelated crash cannot hide behind one.
-
-KNOWN_DEFECTS: dict[str, str] = {
-    "VS-01": "Approving an old review clears a vendor that a newer screening blocked",
-    "VS-02": "A slow older screening overwrites the outcome of a newer one",
-    "VS-03": "Names written in non-Latin scripts are never matched against sanctions lists",
-    "VS-04": "Reordered, accented or extended names are missed by sanctions matching",
-    "VS-05": "A sanctions list the pack requires but nobody loaded counts as clean",
-    "VS-06": "A high-risk trade country not written as an exact ISO code is ignored",
-    "VS-07": "Tenant and roles come from request headers any caller can set",
-    "VS-08": "The app cannot use the Postgres schema and row-level security it ships",
-    "VS-09": "A commodity spelled differently skips its required documents and review",
-    "VS-14": "An answer without a model version is treated as calibrated",
-    "VS-15": "News articles are not checked for injected instructions",
-    "VS-16": "Alternative spellings of internal addresses pass the SSRF guard",
-    "VS-17": "The QA workbench runs models and heavy jobs without sign-in",
-    "VS-18": "A pack review rule that can never fire is accepted without an error",
-    "VS-19": "The facts behind a decision are not stored, so it cannot be reproduced",
-    "VS-20": "Generated benchmark cases are labelled as real",
-    "VS-21": "Concurrent requests with one idempotency key fail instead of replaying",
-    "VS-22": "An extracted fact is accepted when its quote does not contain the value",
-    "VS-23": "Permits and attestations with no expiry date are accepted",
-    "VS-24": "A pack can redefine what a core document type means",
-    "VS-25": "A reviewer can clear a vendor for longer than the pack allows",
-    "VS-26": "Any signed-in user can create a calibration profile",
-    "VS-27": "A blank vendor name is accepted for screening",
-    "VS-28": "A listed owner's very small stake rounds to zero and is ignored",
-}
-
-
-def known_defect(defect_id: str) -> pytest.MarkDecorator:
-    return pytest.mark.xfail(
-        strict=True, raises=AssertionError, reason=f"{defect_id}: {KNOWN_DEFECTS[defect_id]}"
     )

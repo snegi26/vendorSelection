@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
-from support import ScreeningCase, known_defect, make_article, make_document, run_screening
+from support import ScreeningCase, make_article, make_document, run_screening
 from vendor_screening.core import CORE_QUESTION_SET, Question
 from vendor_screening.evals import generate_benchmark_splits
 from vendor_screening.evals.model_quality import (
@@ -247,7 +247,6 @@ def test_command_line_writes_a_report_and_fails_for_the_stub(
     assert main([*arguments, "--baseline", str(output)]) == 1
 
 
-@known_defect("VS-20")
 def test_generated_benchmark_is_not_labelled_real() -> None:
     tuning, held_out = generate_benchmark_splits(clean_per_split=10, risky_per_split=50)
     assert {s.case.source_kind for s in (*tuning, *held_out)} == {"synthetic"}

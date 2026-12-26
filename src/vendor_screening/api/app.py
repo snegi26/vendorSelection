@@ -10,14 +10,22 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from datetime import date
 from decimal import Decimal
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from vendor_screening.api.auth import Principal, get_current_principal
+from vendor_screening.api.auth import (
+    CALIBRATION_ROLES,
+    REVIEW_ROLES,
+    Principal,
+    TokenVerifier,
+    get_current_principal,
+    require_any_role,
+)
 from vendor_screening.api.workbench import create_workbench_router
 from vendor_screening.core.calibration import validate_tenant_mode
+from vendor_screening.core.countries import normalize_country
 from vendor_screening.core.policy import POLICY_VERSION
 from vendor_screening.core.types import (
     CalibrationProfile,
@@ -52,6 +60,16 @@ logger = logging.getLogger(__name__)
 RECOVERY_INTERVAL_SECONDS = 300
 
 
+def _readable_name(value: str) -> str:
+    if not any(char.isalnum() for char in value):
+        raise ValueError("must contain at least one letter or digit")
+    return value.strip()
+
+
+Name = Annotated[str, AfterValidator(_readable_name)]
+Country = Annotated[str, AfterValidator(normalize_country)]
+
+
 class MoneyInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     amount: Decimal = Field(ge=Decimal("0"))
@@ -60,7 +78,7 @@ class MoneyInput(BaseModel):
 
 class OwnerInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    name: str = Field(min_length=1)
+    name: Name
     ownership_pct: float = Field(ge=0.0, le=100.0)
     is_individual: bool = True
     country: str | None = None
@@ -71,19 +89,19 @@ class TradeInput(BaseModel):
     trade_direction: TradeDirection
     commodities: list[str] = Field(default_factory=list)
     hs_codes: list[str] = Field(default_factory=list)
-    origin_countries: list[str] = Field(default_factory=list)
-    destination_countries: list[str] = Field(default_factory=list)
-    transit_countries: list[str] = Field(default_factory=list)
+    origin_countries: list[Country] = Field(default_factory=list)
+    destination_countries: list[Country] = Field(default_factory=list)
+    transit_countries: list[Country] = Field(default_factory=list)
 
 
 class VendorInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    legal_name: str = Field(min_length=1)
-    country: str = Field(min_length=2, max_length=2)
+    legal_name: Name
+    country: Country
     provides: str = Field(min_length=1)
     expected_annual_spend: MoneyInput
     owners: list[OwnerInput] = Field(default_factory=list)
-    directors: list[str] = Field(default_factory=list)
+    directors: list[Name] = Field(default_factory=list)
     language: str = Field(default="en", min_length=2, max_length=10)
     trade: TradeInput | None = None
 
@@ -166,6 +184,7 @@ def create_app(
 ) -> FastAPI:
     """Build the FastAPI application wired to the screening orchestrator."""
     cfg = settings or ScreeningSettings()
+    token_verifier = TokenVerifier(cfg)  # refuse to start if callers could not be identified
     if orchestrator is None:
         repo = ScreeningRepository.from_url(cfg.database_url)
         model = build_decision_model(
@@ -193,6 +212,7 @@ def create_app(
 
     app = FastAPI(title="Vendor Screening Component", version="0.1.0", lifespan=lifespan)
     app.state.orchestrator = orchestrator
+    app.state.token_verifier = token_verifier
     app.include_router(
         create_workbench_router(
             pack_registry=orchestrator.pack_registry,
@@ -380,17 +400,8 @@ def create_app(
 
     @app.get("/v1/reviews")
     async def list_reviews(
-        principal: Principal = Depends(get_current_principal),
+        principal: Principal = Depends(require_any_role(REVIEW_ROLES)),
     ) -> dict[str, Any]:
-        if not (
-            principal.has_role("reviewer")
-            or principal.has_role("compliance_officer")
-            or principal.has_role("compliance_owner")
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Reviewer or compliance role required.",
-            )
         return {
             "reviews": orchestrator.repository.list_open_reviews(tenant_id=principal.tenant_id)
         }
@@ -399,17 +410,8 @@ def create_app(
     async def decide_review(
         review_id: str,
         body: ReviewDecisionRequest,
-        principal: Principal = Depends(get_current_principal),
+        principal: Principal = Depends(require_any_role(REVIEW_ROLES)),
     ) -> dict[str, Any]:
-        if not (
-            principal.has_role("reviewer")
-            or principal.has_role("compliance_officer")
-            or principal.has_role("compliance_owner")
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Reviewer or compliance role required.",
-            )
         try:
             return orchestrator.repository.record_review_decision(
                 tenant_id=principal.tenant_id,
@@ -427,7 +429,7 @@ def create_app(
     @app.post("/v1/calibration-profiles", status_code=status.HTTP_201_CREATED)
     async def create_calibration_profile(
         body: CreateCalibrationProfileRequest,
-        principal: Principal = Depends(get_current_principal),
+        principal: Principal = Depends(require_any_role(CALIBRATION_ROLES)),
     ) -> dict[str, Any]:
         gates = (
             EvaluationGates(

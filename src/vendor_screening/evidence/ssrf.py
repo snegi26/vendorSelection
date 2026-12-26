@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import unicodedata
 from urllib.parse import urlparse
 
 _BLOCKED_HOSTNAMES = frozenset(
@@ -14,6 +15,10 @@ _BLOCKED_HOSTNAMES = frozenset(
         "metadata",
     }
 )
+
+
+# IPv6 ranges that carry an IPv4 address inside, and so can reach an internal one.
+_TUNNEL_NETWORKS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("2002::/16"))
 
 
 class UnsafeDocumentURIError(ValueError):
@@ -34,13 +39,13 @@ def validate_document_uri(
             f"Unsupported URI scheme {parsed.scheme!r}; allowed: {sorted(allowed_schemes)}"
         )
 
-    hostname = (parsed.hostname or "").strip().lower()
+    hostname = unicodedata.normalize("NFKC", parsed.hostname or "").strip().lower().rstrip(".")
     if not hostname:
         raise UnsafeDocumentURIError("Document URI must include a hostname.")
 
     if (
         hostname in _BLOCKED_HOSTNAMES
-        or hostname.endswith(".local")
+        or hostname.endswith((".local", ".localhost"))
         or hostname.endswith(".internal")
     ):
         raise UnsafeDocumentURIError(f"Blocked internal hostname: {hostname!r}")
@@ -61,20 +66,24 @@ def validate_document_uri(
 
 def _check_ip_if_literal(hostname: str) -> None:
     try:
-        ip = ipaddress.ip_address(hostname)
+        ip = str(ipaddress.ip_address(hostname))
     except ValueError:
-        return
-    _reject_non_global_ip(str(ip))
+        try:
+            # Clients also accept shortened, decimal, octal and hexadecimal IPv4 addresses.
+            ip = str(ipaddress.IPv4Address(socket.inet_aton(hostname)))
+        except (OSError, UnicodeError):
+            return
+    _reject_non_global_ip(ip)
 
 
 def _reject_non_global_ip(addr: str) -> None:
     ip = ipaddress.ip_address(addr)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
     if (
-        ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
+        not ip.is_global
         or ip.is_multicast
         or ip.is_reserved
-        or ip.is_unspecified
+        or any(ip in network for network in _TUNNEL_NETWORKS)
     ):
         raise UnsafeDocumentURIError(f"Blocked non-public IP address: {addr}")

@@ -18,6 +18,8 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from vendor_screening.core.countries import normalize_country
+from vendor_screening.core.questions import CORE_QUESTION_SET
 from vendor_screening.core.types import (
     EvidenceKind,
     Question,
@@ -59,6 +61,54 @@ def _hs_matches_prefixes(hs_codes: tuple[str, ...], prefixes: list[str]) -> bool
     return False
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
+def _names_commodity(commodities: tuple[str, ...], terms: list[str]) -> bool:
+    """Whether free-text commodities mention any of the pack's terms.
+
+    Every word of a term must start some word of the commodity, so ``palm_oil`` matches
+    "Palm Oil (crude)" and ``soy`` matches "soybeans". This can match too much, which only
+    sends the vendor to a person.
+    """
+    for commodity in commodities:
+        words = _words(commodity)
+        for term in terms:
+            stems = [w.removesuffix("s") for w in _words(term)]
+            if stems and all(any(w.startswith(stem) for w in words) for stem in stems):
+                return True
+    return False
+
+
+def _country_key(value: str) -> str:
+    return value.strip().upper()
+
+
+# The only way each rule field can be compared. Any other pair could never fire.
+_COUNTRY_FIELDS = frozenset(
+    {
+        "country",
+        "origin_countries",
+        "destination_countries",
+        "transit_countries",
+        "all_trade_countries",
+    }
+)
+_RULE_OPERATORS = {
+    "country": "in",
+    "expected_annual_spend_amount": "gte",
+    "trade_direction": "in",
+    "origin_countries": "intersects",
+    "destination_countries": "intersects",
+    "transit_countries": "intersects",
+    "all_trade_countries": "intersects",
+    "commodities": "intersects",
+    "hs_codes": "prefix_match",
+    "trade_metadata_missing": "is_true",
+}
+
+
 class PackReviewRule(BaseModel):
     """Declarative pack-added review rule (strictly review-only, never clears or unblocks)."""
 
@@ -88,10 +138,37 @@ class PackReviewRule(BaseModel):
             raise ValueError("Pack review rule codes must start with 'PACK_'.")
         return v
 
+    @model_validator(mode="after")
+    def _can_fire(self) -> PackReviewRule:
+        """Reject a rule that could never fire, because it would look like a working control."""
+        operator = _RULE_OPERATORS[self.field]
+        if self.operator != operator:
+            raise ValueError(f"{self.code}: {self.field} can only be compared with {operator!r}.")
+        if operator == "is_true":
+            usable = self.value is True
+        elif operator == "gte":
+            usable = isinstance(self.value, Decimal)
+        else:
+            usable = isinstance(self.value, list) and bool(self.value)
+        if not usable:
+            raise ValueError(f"{self.code}: {self.value!r} is not a usable value for {operator!r}.")
+        if isinstance(self.value, list):
+            for item in self.value:
+                self._check_item(item)
+        return self
+
+    def _check_item(self, item: str) -> None:
+        if self.field in _COUNTRY_FIELDS:
+            normalize_country(item)
+        elif self.field == "trade_direction":
+            TradeDirection(item.lower())
+        elif not (normalize_hs_code(item) if self.field == "hs_codes" else _words(item)):
+            raise ValueError(f"{self.code}: {item!r} can never match.")
+
     def matches(self, vendor: VendorProfile, *, currency: str) -> bool:
         """Return True when the rule applies. ``currency`` is the pack's currency."""
         if self.field == "country" and self.operator == "in" and isinstance(self.value, list):
-            return vendor.country.upper() in {c.upper() for c in self.value}
+            return _country_key(vendor.country) in {_country_key(c) for c in self.value}
 
         if (
             self.field == "expected_annual_spend_amount"
@@ -124,29 +201,18 @@ class PackReviewRule(BaseModel):
         ):
             return trade.trade_direction.value.lower() in {v.lower() for v in self.value}
 
+        if self.field == "commodities" and isinstance(self.value, list):
+            return _names_commodity(trade.commodities, self.value)
+
         if self.operator == "intersects" and isinstance(self.value, list):
-            targets = {v.strip().lower() for v in self.value if v.strip()}
-            if self.field == "origin_countries":
-                actual = {c.strip().lower() for c in trade.origin_countries}
-            elif self.field == "destination_countries":
-                actual = {c.strip().lower() for c in trade.destination_countries}
-            elif self.field == "transit_countries":
-                actual = {c.strip().lower() for c in trade.transit_countries}
-            elif self.field == "all_trade_countries":
-                actual = {
-                    c.strip().lower()
-                    for c in (
-                        vendor.country,
-                        *trade.origin_countries,
-                        *trade.destination_countries,
-                        *trade.transit_countries,
-                    )
-                }
-            elif self.field == "commodities":
-                actual = {c.strip().lower() for c in trade.commodities}
-            else:
-                return False
-            return bool(actual & targets)
+            countries = {
+                "origin_countries": trade.origin_countries,
+                "destination_countries": trade.destination_countries,
+                "transit_countries": trade.transit_countries,
+                "all_trade_countries": (vendor.country, *trade.all_countries()),
+            }[self.field]
+            targets = {_country_key(c) for c in self.value}
+            return any(_country_key(c) in targets for c in countries)
 
         if (
             self.field == "hs_codes"
@@ -168,14 +234,20 @@ class ConditionalDocumentRequirement(BaseModel):
     hs_code_prefixes: list[str] = Field(default_factory=list)
     required_documents: list[str] = Field(min_length=1)
 
+    @model_validator(mode="after")
+    def _can_apply(self) -> ConditionalDocumentRequirement:
+        if not (
+            any(_words(c) for c in self.commodities)
+            or any(normalize_hs_code(p) for p in self.hs_code_prefixes)
+        ):
+            raise ValueError(f"{self.name}: needs commodities or hs_code_prefixes to ever apply.")
+        return self
+
     def applies_to(self, vendor: VendorProfile) -> bool:
         if vendor.trade is None:
             return False
-        if self.commodities:
-            target_c = {c.strip().lower() for c in self.commodities}
-            vendor_c = {c.strip().lower() for c in vendor.trade.commodities}
-            if vendor_c & target_c:
-                return True
+        if _names_commodity(vendor.trade.commodities, self.commodities):
+            return True
         return bool(
             self.hs_code_prefixes
             and _hs_matches_prefixes(vendor.trade.hs_codes, self.hs_code_prefixes)
@@ -242,6 +314,11 @@ class RiskTierThresholds(BaseModel):
     medium_max_annual_spend: Decimal = Field(gt=Decimal("0"))
     high_risk_countries: list[str] = Field(default_factory=list)
 
+    @field_validator("high_risk_countries")
+    @classmethod
+    def _check_countries(cls, value: list[str]) -> list[str]:
+        return [normalize_country(c) for c in value]
+
     @model_validator(mode="after")
     def _check_order(self) -> RiskTierThresholds:
         if self.low_max_annual_spend >= self.medium_max_annual_spend:
@@ -275,20 +352,27 @@ class ScreeningPack(BaseModel):
             raise ValueError("extra_questions must have unique ids.")
         return self
 
+    @field_validator("document_types")
+    @classmethod
+    def _keep_core_types(cls, value: dict[str, str]) -> dict[str, str]:
+        core = CORE_QUESTION_SET.by_id()["DOC_TYPE"].options
+        if redefined := sorted(value.keys() & core.keys()):
+            raise ValueError(f"document_types cannot redefine core types: {redefined}")
+        return value
+
     @property
     def pack_id(self) -> str:
         return f"{self.name}@{self.version}"
 
     def determine_risk_tier(self, vendor: VendorProfile) -> RiskTier:
-        high_risk = {c.upper() for c in self.risk_tiers.high_risk_countries}
-        countries_to_check = {vendor.country.upper()}
-        if vendor.trade is not None:
-            countries_to_check.update(c.upper() for c in vendor.trade.origin_countries)
-            countries_to_check.update(c.upper() for c in vendor.trade.destination_countries)
-            countries_to_check.update(c.upper() for c in vendor.trade.transit_countries)
-
-        if countries_to_check & high_risk:
-            return RiskTier.HIGH
+        trade_countries = vendor.trade.all_countries() if vendor.trade is not None else ()
+        for value in (vendor.country, *trade_countries):
+            try:
+                country = normalize_country(value)
+            except ValueError:  # an unreadable country may be a high-risk one
+                return RiskTier.HIGH
+            if country in self.risk_tiers.high_risk_countries:
+                return RiskTier.HIGH
         # Limits are only meaningful in the pack's currency. Never guess a conversion.
         if vendor.expected_annual_spend_currency.upper() != self.risk_tiers.currency:
             return RiskTier.HIGH

@@ -12,7 +12,7 @@ Step 6: Policy (code) — deterministic R1-R16 evaluation + atomic audit/outbox 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -87,6 +87,8 @@ logger = logging.getLogger(__name__)
 # Longer than any healthy run, including provider retries.
 STALLED_AFTER = timedelta(minutes=15)
 DEFAULT_REVIEW_SLA_HOURS = 48
+# How long a reviewer may clear a vendor for when the pack is no longer known.
+DEFAULT_EXPIRY_DAYS = 30
 
 
 @dataclass(frozen=True)
@@ -162,9 +164,10 @@ class ScreeningOrchestrator:
     def _record_failure(self, tenant_id: str, screening_id: str, failure: str) -> bool:
         record = self.repository.get_screening(tenant_id=tenant_id, screening_id=screening_id)
         try:
-            sla_hours = self.pack_registry.get(record["pack_version"]).review_sla_hours
+            pack = self.pack_registry.get(record["pack_version"])
+            sla_hours, expiry_days = pack.review_sla_hours, pack.expiry_days
         except KeyError:  # the pack was retired; the vendor still needs a reviewer
-            sla_hours = DEFAULT_REVIEW_SLA_HOURS
+            sla_hours, expiry_days = DEFAULT_REVIEW_SLA_HOURS, DEFAULT_EXPIRY_DAYS
         try:
             self.repository.complete_screening(
                 tenant_id=tenant_id,
@@ -177,7 +180,7 @@ class ScreeningOrchestrator:
                 ),
                 risk_tier=record["risk_tier"],
                 mode=ScreeningMode(record["mode"]),
-                expiry_days=1,  # unused: a review grants no clearance
+                expiry_days=expiry_days,
                 review_sla_hours=sla_hours,
                 evidence_records=[],
                 answer_records=[],
@@ -290,7 +293,10 @@ class ScreeningOrchestrator:
         present_doc_kinds = {doc.kind_expected for doc in fetched_docs}
         required_docs = pack.required_documents_for(request.vendor)
         missing_docs = sum(1 for req in required_docs if req not in present_doc_kinds)
-        expiries = [assess_expiry(doc, verified_facts) for doc in fetched_docs]
+        expiries = [
+            assess_expiry(doc, verified_facts, required=doc.kind_expected in required_docs)
+            for doc in fetched_docs
+        ]
         expired_docs = sum(1 for e in expiries if e.expired(today))
         evidence_errors += sum(1 for e in expiries if e.error)
 
@@ -382,13 +388,12 @@ class ScreeningOrchestrator:
                 raw_item_results.append(("list_context", f"list_match_{idx}", {}, res))
 
         # Determine response model version and look up approved CalibrationProfile
-        observed_versions = {
-            res.model_version for _, _, _, res in raw_item_results if res.model_version
-        }
+        # A response that answered without naming its version counts as an unknown version.
+        observed_versions = {res.model_version for _, _, _, res in raw_item_results if res.answers}
         profile: CalibrationProfile | None = None
         auto_pass_permitted = False
 
-        if len(observed_versions) == 1:
+        if len(observed_versions) == 1 and "" not in observed_versions:
             observed_version = next(iter(observed_versions))
             profile = self.repository.find_calibration_profile(
                 tenant_id=tenant_id,
@@ -565,6 +570,11 @@ class ScreeningOrchestrator:
             review_sla_hours=pack.review_sla_hours,
             evidence_records=evidence_records,
             answer_records=answer_audit_records,
+            decision_input={
+                "facts": asdict(facts),
+                "signals": asdict(final_signals),
+                "auto_pass": auto_pass,
+            },
         )
 
         return PipelineResult(

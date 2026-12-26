@@ -58,8 +58,10 @@ conditional_documents:
       - steel
       - iron
       - aluminum
+      - aluminium
       - cement
       - fertilizers
+      - fertilisers
       - hydrogen
       - electricity
     hs_code_prefixes:
