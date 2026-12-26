@@ -1,0 +1,27 @@
+name: software-services
+version: 3
+industry: software-and-cloud-services
+required_documents:
+  - security_report
+sanctions_lists:
+  - CA_SEMA
+  - US_OFAC
+  - EU_CFSP
+  - UN_SC
+expiry_days: 365
+review_sla_hours: 48
+risk_tiers:
+  low_max_annual_spend: "50000.00"
+  medium_max_annual_spend: "250000.00"
+  high_risk_countries:
+    - IR
+    - KP
+    - SY
+    - RU
+    - BY
+review_rules:
+  - code: PACK_HIGH_SPEND_REVIEW
+    description: Flag software vendors with expected annual spend >= 250,000 for security architecture review
+    field: expected_annual_spend_amount
+    operator: gte
+    value: "250000.00"
