@@ -21,6 +21,32 @@ Standalone vendor screening service powered by deterministic policy rules and sw
 - `src/vendor_screening/evals/` — Four-variant evaluation harness (Rules-only, Rules+DecisionModel, Rules+LLM, Full+CrossRead) and calibration/auto-pass gate checks.
 - `docs/` — Original design specification (`design-spec.md`) and architectural hardening recommendations (`architecture-recommendations.md`).
 
+## Requirements for automatic passes
+
+Anything missing below sends the vendor to review.
+
+- **Calibration profile:** must record `question_set_hash`, `questions_per_request` and passing `evaluation_gates`. `questions_per_request` is the largest request the pipeline sends, from `core.largest_request_size(question_set, pack.supplemental_questions())`. It is 6 for the core question set.
+- **Model version:** must be named in the provider's response. Gemini's documented response does not name one, so Gemini cannot support automatic passes yet.
+- **Document expiry:** read from the document's own text. The earliest of that date and the host's `expires_on` applies. Dates such as `03/04/2027` are treated as unreadable.
+- **Sanctions:** a vendor is blocked on a matching company registration number and country. A name match alone goes to review.
+- **Currency:** a pack states one `risk_tiers.currency`. Spend in any other currency is treated as high risk.
+
+### Pack questions
+
+```yaml
+extra_questions:
+  - id: PACK_MFA                      # must start with PACK_
+    version: 1
+    kind: yes_no                      # or choice, score
+    instructions: Does the report say multi-factor authentication is enforced?
+    applies_to: document              # or news, questionnaire
+    document_kinds: [security_report] # optional; default is every document
+    clear_when: ["yes"]               # quotes needed; any other answer goes to review
+    clear_min: 0.9
+```
+
+A document or questionnaire question with nothing to ask it about counts as missing evidence.
+
 ## Quickstart
 
 ```bash

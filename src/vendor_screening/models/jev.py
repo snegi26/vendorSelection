@@ -1,8 +1,10 @@
 """Jev and Ollaya (self-hosted Jev-compatible) decision model adapter.
 
 Provider characteristics from spec:
-- Yes/no question type is ``noul``.
-- Answers arrive as a map keyed by question ID.
+- Requests: ``{model, state, questions}``; choice options and score levels are ``criteria``.
+- Answers arrive in ``answers``, a map keyed by question ID.
+- Yes/no is ``noul``: a single probability of yes, with no distribution.
+- Wire format: https://docs.typesafe.ai/api/system-one.md
 - Provider confidence fields are ignored; only validated probability distributions are kept.
 - Compatible with self-hosted Ollaya endpoints via ``base_url``.
 """
@@ -14,14 +16,21 @@ from typing import Any
 
 import httpx
 
-from vendor_screening.core.types import Answer, Capabilities, Question, Result
+from vendor_screening.core.types import Answer, Capabilities, Kind, Question, Result
 from vendor_screening.core.validation import (
     validate_answer_probabilities,
     validate_pinned_model_id,
 )
-from vendor_screening.models.base import FatalProviderError, TransientProviderError
+from vendor_screening.models.base import (
+    FatalProviderError,
+    TransientProviderError,
+    yes_no_probabilities,
+)
 
-DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai/v1/decisions"
+DEFAULT_JEV_BASE_URL = "https://api.typesafe.ai/v1/systemone"
+
+
+_WIRE_TYPES: dict[Kind, str] = {"yes_no": "noul", "choice": "choice", "score": "score"}
 
 
 def build_jev_request(
@@ -41,13 +50,13 @@ def build_jev_request(
             q_payload[q.id] = {
                 "type": "choice",
                 "instructions": q.instructions,
-                "options": dict(q.options),
+                "criteria": dict(q.options),
             }
         elif q.kind == "score":
             q_payload[q.id] = {
                 "type": "score",
                 "instructions": q.instructions,
-                "levels": list(q.levels),
+                "criteria": list(q.levels),
             }
         else:
             raise ValueError(f"Unsupported question kind: {q.kind}")
@@ -69,9 +78,9 @@ def parse_jev_response(
 
     Discards any provider ``confidence`` value and validates every probability map.
     """
-    model_version = str(payload.get("model") or payload.get("model_version") or "")
-    raw_decisions = payload.get("decisions")
-    if not isinstance(raw_decisions, Mapping):
+    model_version = str(payload.get("model") or "")
+    raw_answers = payload.get("answers")
+    if not isinstance(raw_answers, Mapping):
         return Result(
             provider=provider,
             model_version=model_version,
@@ -83,13 +92,13 @@ def parse_jev_response(
     failed: dict[str, str] = {}
 
     for q in questions:
-        entry = raw_decisions.get(q.id)
+        entry = raw_answers.get(q.id)
         if not isinstance(entry, Mapping):
             failed[q.id] = "missing_answer"
             continue
 
-        if entry.get("refused") or entry.get("error"):
-            failed[q.id] = str(entry.get("error") or "refusal")
+        if entry.get("type") != _WIRE_TYPES[q.kind]:
+            failed[q.id] = "unexpected_answer_type"
             continue
 
         probs = _extract_jev_probabilities(q, entry)
@@ -115,19 +124,10 @@ def _extract_jev_probabilities(
     question: Question,
     entry: Mapping[str, Any],
 ) -> Mapping[str, object] | None:
-    if isinstance(entry.get("probabilities"), Mapping):
-        raw_probs: Mapping[str, object] = entry["probabilities"]
-        # Normalize boolean keys if provider emitted true/false instead of yes/no
-        if question.kind == "yes_no" and "true" in raw_probs and "false" in raw_probs:
-            return {"yes": raw_probs["true"], "no": raw_probs["false"]}
-        return raw_probs
-
-    # Compact Jev noul shorthand: {"probability": 0.92}
-    if question.kind == "yes_no" and "probability" in entry:
-        p = entry["probability"]
-        if isinstance(p, (int, float)) and not isinstance(p, bool):
-            return {"yes": float(p), "no": 1.0 - float(p)}
-    return None
+    if question.kind == "yes_no":
+        return yes_no_probabilities(entry.get("noul"))
+    probs = entry.get("probabilities")
+    return probs if isinstance(probs, Mapping) else None
 
 
 class JevDecisionModel:

@@ -18,7 +18,10 @@ from vendor_screening.core.questions import (
     evaluate_document_answers,
     evaluate_news_answers,
     evaluate_questionnaire_answers,
+    evaluate_supplemental_answers,
     expand_choice_questions_with_reversal,
+    is_other_company,
+    largest_request_size,
     reversed_question_id,
 )
 from vendor_screening.core.types import (
@@ -27,6 +30,7 @@ from vendor_screening.core.types import (
     Capabilities,
     Clearance,
     EvaluationGates,
+    EvidenceKind,
     Facts,
     Kind,
     Outcome,
@@ -38,6 +42,7 @@ from vendor_screening.core.types import (
     RunStatus,
     ScreeningMode,
     Signals,
+    SupplementalQuestion,
     Trigger,
 )
 from vendor_screening.core.validation import (
@@ -59,6 +64,7 @@ __all__ = [
     "ChoiceConsistency",
     "Clearance",
     "EvaluationGates",
+    "EvidenceKind",
     "Facts",
     "Kind",
     "Outcome",
@@ -71,6 +77,7 @@ __all__ = [
     "ScreeningMode",
     "SignalEvaluation",
     "Signals",
+    "SupplementalQuestion",
     "Trigger",
     "auto_pass_allowed",
     "check_choice_consistency",
@@ -80,7 +87,10 @@ __all__ = [
     "evaluate_news_answers",
     "evaluate_policy",
     "evaluate_questionnaire_answers",
+    "evaluate_supplemental_answers",
     "expand_choice_questions_with_reversal",
+    "is_other_company",
+    "largest_request_size",
     "resolve_effective_mode",
     "reversed_question_id",
     "validate_answer_probabilities",
