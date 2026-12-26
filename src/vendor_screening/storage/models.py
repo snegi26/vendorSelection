@@ -40,11 +40,12 @@ class ScreeningRow(Base):
 class EvidenceRow(Base):
     __tablename__ = "evidence"
 
-    evidence_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # A re-screening can cite the same article again, so the id is unique per screening only.
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     screening_id: Mapped[str] = mapped_column(
-        String(64), ForeignKey("screenings.screening_id"), nullable=False, index=True
+        String(64), ForeignKey("screenings.screening_id"), primary_key=True, index=True
     )
+    evidence_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     kind: Mapped[str] = mapped_column(String(64), nullable=False)
     source: Mapped[str] = mapped_column(String(128), nullable=False)
     content_hash: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -74,8 +75,9 @@ class AnswerRow(Base):
 class CalibrationProfileRow(Base):
     __tablename__ = "calibration_profiles"
 
+    # Callers choose profile ids, so they are only unique within a tenant.
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     profile_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     model_version: Mapped[str] = mapped_column(String(128), nullable=False)
     question_set: Mapped[str] = mapped_column(String(128), nullable=False)

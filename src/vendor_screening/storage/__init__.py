@@ -18,6 +18,7 @@ from vendor_screening.storage.repository import (
     IdempotencyConflictError,
     InvalidReviewActionError,
     NotFoundError,
+    ScreeningAlreadyFinishedError,
     ScreeningRepository,
 )
 
@@ -35,6 +36,7 @@ __all__ = [
     "NotFoundError",
     "OutboxEventRow",
     "ReviewRow",
+    "ScreeningAlreadyFinishedError",
     "ScreeningRepository",
     "ScreeningRow",
     "VendorClearanceRow",

@@ -47,6 +47,14 @@ extra_questions:
 
 A document or questionnaire question with nothing to ask it about counts as missing evidence.
 
+## Failed and interrupted runs
+
+A run that crashes is marked `failed` and goes to a reviewer with `R8_EVIDENCE_ERROR`. The API also checks every five minutes for runs that never finished, such as after a restart, and treats those older than 15 minutes the same way. As with any review outcome, an earlier clearance ends until the review is decided.
+
+## Personal data sent to models
+
+Owners and directors named by the host or the registry are replaced with tokens before any model call. People named only inside a document cannot be recognised, so their names are not removed.
+
 ## Quickstart
 
 ```bash

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, select
+from sqlalchemy import Engine, create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from vendor_screening.core.types import (
@@ -33,6 +33,8 @@ from vendor_screening.storage.models import (
     VendorClearanceRow,
 )
 
+_UNFINISHED = (RunStatus.PENDING.value, RunStatus.RUNNING.value)
+
 
 class IdempotencyConflictError(Exception):
     """Raised when an idempotency key is reused with a different request payload."""
@@ -40,6 +42,10 @@ class IdempotencyConflictError(Exception):
 
 class InvalidReviewActionError(Exception):
     """Raised when attempting an illegal review transition (e.g. overriding a BLOCK)."""
+
+
+class ScreeningAlreadyFinishedError(Exception):
+    """Raised when a run tries to finish a screening that already has an outcome."""
 
 
 class NotFoundError(Exception):
@@ -171,6 +177,7 @@ class ScreeningRepository:
         evidence_records: list[EvidenceAuditRecord],
         answer_records: list[AnswerAuditRecord],
         actor: str = "system:policy",
+        failure: str | None = None,
     ) -> dict[str, Any]:
         """Atomically persist screening outcome, evidence, answers, review, clearance, and outbox.
 
@@ -178,7 +185,13 @@ class ScreeningRepository:
         - If the audit write fails, the entire transaction rolls back (outcome is not persisted).
         - Shadow mode records outcomes and evidence/answers but changes NOTHING in live
           clearances or human review queues.
+        - A screening finishes once. A slow run cannot overwrite an outcome already recorded.
+
+        ``failure`` names the error when the run crashed; the run is then marked failed.
         """
+        if failure is not None and decision.outcome != Outcome.REVIEW:
+            raise ValueError("A failed run can only be recorded as review.")
+        run_status = RunStatus.COMPLETED if failure is None else RunStatus.FAILED
         now = datetime.now(UTC)
         valid_until = (
             now + timedelta(days=expiry_days) if decision.outcome == Outcome.PASS else None
@@ -194,7 +207,19 @@ class ScreeningRepository:
             if row is None:
                 raise NotFoundError(f"Screening {screening_id} not found for tenant {tenant_id}")
 
-            row.run_status = RunStatus.COMPLETED.value
+            claimed = session.scalars(
+                update(ScreeningRow)
+                .where(
+                    ScreeningRow.tenant_id == tenant_id,
+                    ScreeningRow.screening_id == screening_id,
+                    ScreeningRow.run_status.in_(_UNFINISHED),
+                )
+                .values(run_status=run_status.value)
+                .returning(ScreeningRow.screening_id)
+            ).all()
+            if not claimed:
+                raise ScreeningAlreadyFinishedError(f"Screening {screening_id} already finished.")
+
             row.outcome = decision.outcome.value
             row.reasons_json = json.dumps(list(decision.reasons))
             row.secondary_reasons_json = json.dumps(list(decision.secondary_reasons))
@@ -278,6 +303,7 @@ class ScreeningRepository:
                     "screening_id": screening_id,
                     "vendor_ref": row.vendor_ref,
                     "mode": mode.value,
+                    "run_status": run_status.value,
                     "outcome": decision.outcome.value,
                     "reasons": list(decision.reasons),
                     "review_id": review_id,
@@ -291,7 +317,7 @@ class ScreeningRepository:
                 tenant_id=tenant_id,
                 entity_type="screening",
                 entity_id=screening_id,
-                action="screening_completed",
+                action="screening_completed" if failure is None else "screening_failed",
                 actor=actor,
                 details={
                     "outcome": decision.outcome.value,
@@ -299,6 +325,7 @@ class ScreeningRepository:
                     "secondary_reasons": list(decision.secondary_reasons),
                     "mode": mode.value,
                     "review_id": review_id,
+                    "failure": failure,
                 },
                 created_at=now,
             )
@@ -309,6 +336,19 @@ class ScreeningRepository:
                 "reasons": list(decision.reasons),
                 "review_id": review_id,
             }
+
+    def list_unfinished_screenings(self, *, created_before: datetime) -> list[tuple[str, str]]:
+        """Return ``(tenant_id, screening_id)`` for runs that started but never finished."""
+        with self._session_factory() as session:
+            rows = session.execute(
+                select(ScreeningRow.tenant_id, ScreeningRow.screening_id)
+                .where(
+                    ScreeningRow.run_status.in_(_UNFINISHED),
+                    ScreeningRow.created_at < created_before,
+                )
+                .order_by(ScreeningRow.created_at.asc())
+            ).all()
+            return [(r.tenant_id, r.screening_id) for r in rows]
 
     def get_screening(self, *, tenant_id: str, screening_id: str) -> dict[str, Any]:
         with self._session_factory() as session:

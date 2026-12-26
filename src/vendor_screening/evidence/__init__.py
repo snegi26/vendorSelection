@@ -31,7 +31,7 @@ from vendor_screening.evidence.quote_check import (
     canonicalize_text,
     verify_extracted_quotes,
 )
-from vendor_screening.evidence.redaction import redact_for_model
+from vendor_screening.evidence.redaction import redact_for_model, redact_vendor_for_model
 from vendor_screening.evidence.sanctions import (
     LocalSanctionsMatcher,
     SanctionsEntry,
@@ -81,6 +81,7 @@ __all__ = [
     "normalize_entity_name",
     "parse_unambiguous_date",
     "redact_for_model",
+    "redact_vendor_for_model",
     "validate_document_uri",
     "verify_extracted_quotes",
 ]

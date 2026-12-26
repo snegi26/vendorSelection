@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS evidence (
     content_hash TEXT NOT NULL,
     storage_uri TEXT NOT NULL,
     retrieved_at TIMESTAMPTZ NOT NULL,
-    PRIMARY KEY (tenant_id, evidence_id),
+    PRIMARY KEY (tenant_id, screening_id, evidence_id),
     FOREIGN KEY (tenant_id, screening_id) REFERENCES screenings (tenant_id, screening_id)
 );
 
