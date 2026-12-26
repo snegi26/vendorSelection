@@ -8,12 +8,14 @@ from vendor_screening.api.webhooks import (
     sign_webhook_payload,
     verify_webhook_signature,
 )
+from vendor_screening.api.workbench import create_workbench_router
 
 __all__ = [
     "SIGNATURE_HEADER",
     "Principal",
     "WebhookDispatcher",
     "create_app",
+    "create_workbench_router",
     "get_current_principal",
     "sign_webhook_payload",
     "verify_webhook_signature",

@@ -1,0 +1,244 @@
+name: natural-resources-trade
+version: 1
+industry: natural-resources-mining-forestry-energy-trade
+required_documents:
+  - extraction_or_forestry_permit
+  - environmental_compliance_certificate
+  - country_of_origin_certificate
+  - forced_labour_attestation
+required_documents_by_direction:
+  import:
+    - import_license
+  export:
+    - export_permit
+conditional_documents:
+  - name: oecd_conflict_minerals_3tg_cobalt
+    commodities:
+      - tin
+      - tantalum
+      - tungsten
+      - gold
+      - cobalt
+      - 3tg
+    hs_code_prefixes:
+      - "2605"
+      - "2609"
+      - "2611"
+      - "2615"
+      - "7108"
+      - "8001"
+      - "8101"
+      - "8103"
+      - "8105"
+    required_documents:
+      - conflict_minerals_cmrt
+  - name: kimberley_process_rough_diamonds
+    commodities:
+      - diamonds
+      - rough_diamonds
+    hs_code_prefixes:
+      - "7102"
+    required_documents:
+      - kimberley_process_certificate
+  - name: forestry_eudr_and_cites
+    commodities:
+      - timber
+      - wood
+      - pulp
+      - rubber
+    hs_code_prefixes:
+      - "4001"
+      - "44"
+      - "47"
+    required_documents:
+      - eudr_geolocation_attestation
+      - cites_permit
+  - name: eu_cbam_carbon_intensive_goods
+    commodities:
+      - steel
+      - iron
+      - aluminum
+      - cement
+      - fertilizers
+      - hydrogen
+      - electricity
+    hs_code_prefixes:
+      - "2523"
+      - "2716"
+      - "2804"
+      - "31"
+      - "72"
+      - "73"
+      - "76"
+    required_documents:
+      - cbam_emissions_declaration
+document_types:
+  extraction_or_forestry_permit: Government mining, quarrying, oil/gas, or forestry harvesting concession permit
+  environmental_compliance_certificate: Environmental impact assessment (EIA) or operating compliance clearance
+  country_of_origin_certificate: Chain-of-custody or official customs certificate of origin
+  forced_labour_attestation: Forced and child labour supply-chain compliance declaration (Canada S-211 / US UFLPA)
+  import_license: Customs or resource import authorization license
+  export_permit: Controlled resource or dual-use export permit (Canada EIPA / US BIS / national mineral export permit)
+  conflict_minerals_cmrt: OECD / RMI Conflict Minerals or Extended Minerals Reporting Template (CMRT/EMRT)
+  kimberley_process_certificate: Kimberley Process Certification Scheme certificate for rough diamonds
+  eudr_geolocation_attestation: EU Deforestation Regulation (EUDR) plot geolocation and deforestation-free attestation
+  cites_permit: CITES convention export/import permit for controlled timber or wildlife species
+  cbam_emissions_declaration: EU Carbon Border Adjustment Mechanism (CBAM) embedded emissions declaration
+sanctions_lists:
+  - CA_SEMA
+  - CA_EIPA_CONTROLLED
+  - US_OFAC
+  - US_BIS
+  - US_CBP_UFLPA
+  - EU_CFSP
+  - UN_SC
+  - CITES_SUSPENDED
+  - KIMBERLEY_PROCESS
+expiry_days: 180
+review_sla_hours: 24
+risk_tiers:
+  currency: CAD
+  low_max_annual_spend: "25000.00"
+  medium_max_annual_spend: "200000.00"
+  high_risk_countries:
+    - IR
+    - KP
+    - SY
+    - RU
+    - BY
+    - MM
+    - VE
+    - CD
+    - CF
+    - SS
+    - SD
+    - ML
+extra_questions:
+  - id: PACK_RESOURCE_CHAIN_OF_CUSTODY
+    version: 1
+    kind: yes_no
+    instructions: Does this document establish verifiable chain-of-custody from extraction site or concession to the exporter?
+    applies_to: document
+    document_kinds:
+      - country_of_origin_certificate
+      - conflict_minerals_cmrt
+      - kimberley_process_certificate
+      - eudr_geolocation_attestation
+    clear_when:
+      - "yes"
+    clear_min: 0.9
+  - id: PACK_RESOURCE_CONFLICT_FREE_ATTESTATION
+    version: 1
+    kind: yes_no
+    instructions: Does the filing confirm conflict-free and non-sanctioned smelter, refiner, or concession sourcing (OECD / Kimberley / CITES)?
+    applies_to: document
+    document_kinds:
+      - conflict_minerals_cmrt
+      - kimberley_process_certificate
+      - cites_permit
+    clear_when:
+      - "yes"
+    clear_min: 0.9
+  - id: PACK_RESOURCE_PERMIT_STANDING
+    version: 1
+    kind: choice
+    instructions: What is the regulatory standing of the extraction, forestry, or environmental permit?
+    options:
+      active_in_good_standing: Active permit in good standing covering the stated commodity and site
+      conditional_or_probation: Active with remediation conditions, probation, or pending renewal
+      suspended_or_revoked: Suspended, revoked, or expired permit
+      unclear: Standing cannot be determined from the document
+    applies_to: document
+    document_kinds:
+      - extraction_or_forestry_permit
+      - environmental_compliance_certificate
+    clear_when:
+      - active_in_good_standing
+    clear_min: 0.85
+  - id: PACK_RESOURCE_LABOUR_DISCLOSURE
+    version: 1
+    kind: yes_no
+    instructions: Does the declaration explicitly attest to forced and child labour controls across extraction and upstream mineral/forestry tiers (Canada Bill S-211 / US UFLPA)?
+    applies_to: document
+    document_kinds:
+      - forced_labour_attestation
+    clear_when:
+      - "yes"
+    clear_min: 0.9
+review_rules:
+  - code: PACK_RESOURCE_MISSING_TRADE_METADATA
+    description: Require trade direction, commodities/HS codes, and origin/destination corridor for natural resources trade screenings
+    field: trade_metadata_missing
+    operator: is_true
+    value: true
+  - code: PACK_RESOURCE_CONFLICT_MINERALS
+    description: Route 3TG, gold, cobalt, and rough diamonds to OECD / Kimberley conflict-minerals review
+    field: commodities
+    operator: intersects
+    value:
+      - tin
+      - tantalum
+      - tungsten
+      - gold
+      - cobalt
+      - 3tg
+      - diamonds
+      - rough_diamonds
+  - code: PACK_RESOURCE_EUDR_CITES_FORESTRY
+    description: Route timber, pulp, and rubber shipments to EUDR deforestation and CITES compliance review
+    field: commodities
+    operator: intersects
+    value:
+      - timber
+      - wood
+      - pulp
+      - rubber
+  - code: PACK_RESOURCE_CBAM_CARBON_GOODS
+    description: Route EU CBAM carbon-intensive commodities for embedded emissions review
+    field: hs_codes
+    operator: prefix_match
+    value:
+      - "2523"
+      - "2716"
+      - "2804"
+      - "31"
+      - "72"
+      - "73"
+      - "76"
+  - code: PACK_RESOURCE_CONTROLLED_EXPORT_HS
+    description: Route controlled energy, nuclear/uranium, and critical/dual-use mineral HS codes for EIPA/BIS export control review
+    field: hs_codes
+    operator: prefix_match
+    value:
+      - "2612"
+      - "27"
+      - "2844"
+      - "81"
+  - code: PACK_RESOURCE_TRANSSHIPMENT_RISK
+    description: Flag shipments transiting higher-risk customs transshipment corridors for origin verification
+    field: transit_countries
+    operator: intersects
+    value:
+      - AE
+      - TR
+      - KZ
+      - KG
+      - AM
+      - GE
+      - HK
+  - code: PACK_RESOURCE_FORCED_LABOUR_ORIGIN_RISK
+    description: Flag origin or transit countries requiring enhanced S-211 / UFLPA forced-labour due diligence
+    field: all_trade_countries
+    operator: intersects
+    value:
+      - CN
+      - CD
+      - ER
+      - KP
+      - TM
+      - UZ
+  - code: PACK_RESOURCE_HIGH_SPEND_REVIEW
+    description: Flag natural resource vendors with expected annual spend >= 200,000 for compliance review
+    field: expected_annual_spend_amount
+    operator: gte
+    value: "200000.00"

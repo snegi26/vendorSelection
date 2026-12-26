@@ -14,7 +14,7 @@ Standalone vendor screening service powered by deterministic policy rules and sw
 - `src/vendor_screening/core/` — Pure deterministic policy, calibration gating, question set, and signal evaluation (zero network/DB/provider imports, enforced by automated boundary tests).
 - `src/vendor_screening/models/` — Swappable `DecisionModel` protocol, Jev/Ollaya, OpenAI Decisions, Gemini Decision 2 adapters, retry/pinning policy, and offline stub.
 - `src/vendor_screening/evidence/` — Evidence source protocols, quote verification, PII/bank/owner redaction, SSRF URL guard, and deterministic sanctions + Canada 50% deemed-ownership aggregation.
-- `src/vendor_screening/packs/` — Versioned YAML screening packs (e.g. `software-services@3`) with structural validation ensuring packs can only tighten rules.
+- `src/vendor_screening/packs/` — Versioned YAML screening packs (`software-services@3`, `food-trade@1`, `natural-resources-trade@1`) with structural validation ensuring packs can only tighten rules.
 - `src/vendor_screening/storage/` — Tenant-isolated SQLAlchemy repository, append-only audit trail, transactional outbox, idempotency ledger, and PostgreSQL RLS DDL (`postgres_rls.sql`).
 - `src/vendor_screening/pipeline/` — Six-step screening orchestrator (Intake → Rules/Lists & Extract Facts → Decision Model & Cross-Read → Policy → Transactional Persistence + Outbox).
 - `src/vendor_screening/api/` — FastAPI HTTP API (`/v1/screenings`, `/v1/vendors/{ref}/clearance`, `/v1/reviews`), tenant/role auth boundary, and HMAC-SHA256 signed webhooks.

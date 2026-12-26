@@ -43,6 +43,7 @@ from vendor_screening.core.types import (
     ScreeningMode,
     Signals,
     SupplementalQuestion,
+    TradeDirection,
     Trigger,
 )
 from vendor_screening.core.validation import (
@@ -78,6 +79,7 @@ __all__ = [
     "SignalEvaluation",
     "Signals",
     "SupplementalQuestion",
+    "TradeDirection",
     "Trigger",
     "auto_pass_allowed",
     "check_choice_consistency",

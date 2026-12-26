@@ -198,10 +198,11 @@ class ScreeningOrchestrator:
             ),
         )
 
-        # Required documents & expiry date checks (code)
+        # Required documents (base + trade direction + commodity conditionals) & expiry dates
         today = datetime.now(UTC).date()
         present_doc_kinds = {doc.kind_expected for doc in fetched_docs}
-        missing_docs = sum(1 for req in pack.required_documents if req not in present_doc_kinds)
+        required_docs = pack.required_documents_for(request.vendor)
+        missing_docs = sum(1 for req in required_docs if req not in present_doc_kinds)
         expiries = [assess_expiry(doc, verified_facts) for doc in fetched_docs]
         expired_docs = sum(1 for e in expiries if e.expired(today))
         evidence_errors += sum(1 for e in expiries if e.error)
@@ -218,18 +219,28 @@ class ScreeningOrchestrator:
         raw_item_results: list[tuple[str, str, dict[str, Any], Result]] = []
         answer_audit_records: list[AnswerAuditRecord] = []
 
-        # 4a. Documents
+        # 4a. Documents (core questions + applicable pack supplemental questions)
         for doc in fetched_docs:
             extras = [s for s in supplemental if s.applies("document", doc.kind_expected)]
             doc_ids = CERTIFICATE_QUESTION_IDS if doc.is_certificate else DOCUMENT_QUESTION_IDS
             expanded = _build_request(q_by_id, doc_ids, extras)
-            state = {
+            doc_state: dict[str, Any] = {
                 "vendor_legal_name": request.vendor.legal_name,
+                "vendor_country": request.vendor.country,
                 "vendor_provides": request.vendor.provides,
                 "kind_expected": doc.kind_expected,
                 "text": redact_for_model(doc.text, individual_names=individual_names),
             }
-            res = await invoke_with_retry(model, state, expanded)
+            if request.vendor.trade is not None:
+                doc_state["trade"] = {
+                    "direction": request.vendor.trade.trade_direction.value,
+                    "commodities": list(request.vendor.trade.commodities),
+                    "hs_codes": list(request.vendor.trade.hs_codes),
+                    "origin_countries": list(request.vendor.trade.origin_countries),
+                    "destination_countries": list(request.vendor.trade.destination_countries),
+                    "transit_countries": list(request.vendor.trade.transit_countries),
+                }
+            res = await invoke_with_retry(model, doc_state, expanded)
             raw_item_results.append(
                 ("document", doc.evidence_id, {"doc": doc, "extras": extras}, res)
             )
@@ -405,12 +416,22 @@ class ScreeningOrchestrator:
                 )
 
         # A pack question with nothing to ask it about is missing evidence, not a clear answer.
-        # News is exempt: finding no articles is a normal result.
+        # News is exempt, and document-scoped questions apply only when one of their target
+        # document kinds is required for this vendor.
         asked = {
             s.question.id for _, _, meta, _ in raw_item_results for s in meta.get("extras", ())
         }
+        required_doc_set = set(required_docs)
         evidence_errors += sum(
-            1 for s in supplemental if s.applies_to != "news" and s.question.id not in asked
+            1
+            for s in supplemental
+            if s.applies_to != "news"
+            and (
+                s.applies_to != "document"
+                or not s.document_kinds
+                or bool(s.document_kinds & required_doc_set)
+            )
+            and s.question.id not in asked
         )
 
         aggregated = combine_signals(evaluations)

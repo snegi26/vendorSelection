@@ -23,6 +23,7 @@ from vendor_screening.evidence.interfaces import (
     SanctionsCheckResult,
     SanctionsMatch,
     SanctionsMatcher,
+    TradeProfile,
     VendorProfile,
 )
 from vendor_screening.evidence.quote_check import (
@@ -73,6 +74,7 @@ __all__ = [
     "StubFactExtractor",
     "StubNewsClient",
     "StubRegistryClient",
+    "TradeProfile",
     "UnsafeDocumentURIError",
     "VendorProfile",
     "VerifiedFact",

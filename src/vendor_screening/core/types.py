@@ -54,6 +54,12 @@ class Trigger(StrEnum):
     MANUAL = "manual"
 
 
+class TradeDirection(StrEnum):
+    IMPORT = "import"
+    EXPORT = "export"
+    BOTH = "both"
+
+
 @dataclass(frozen=True)
 class Capabilities:
     supports_yes_no: bool = True
