@@ -3,6 +3,9 @@
 Rules implemented:
 - Individual owners and directors are matched locally inside the component; their
   names are never sent to a decision model.
+- A vendor match is confirmed (R1 BLOCK) only by company registration number. A name
+  match, even an exact one, is a candidate (R3 REVIEW) because names are not unique.
+- Listed directors, and listed owners with no recorded stake, are open candidates (R3).
 - Listed ownership stakes are summed (Canada deemed-ownership rule):
   >= 50% -> R2 BLOCK, > 0% and < 50% -> R4 REVIEW.
 - Incomplete ownership (missing or total disclosed < 100% within tolerance) -> R5 REVIEW.
@@ -13,11 +16,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from difflib import SequenceMatcher
 
 from vendor_screening.evidence.interfaces import (
+    CompanyRegistration,
     OwnerRecord,
     SanctionsCheckResult,
     SanctionsMatch,
@@ -27,6 +31,7 @@ from vendor_screening.evidence.interfaces import (
 _LEGAL_SUFFIX_RE = re.compile(
     r"\b(?:ltd|limited|inc|incorporated|corp|corporation|llc|llp|plc|gmbh|sa|sarl|co)\b\.?"
 )
+_NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]")
 _PUNCT_RE = re.compile(r"[^a-z0-9\s]")
 
 
@@ -43,6 +48,7 @@ class SanctionsEntry:
     list_name: str  # e.g., "CA_SEMA", "US_OFAC", "EU_CFSP", "UN_SC"
     entity_type: str = "company"  # "company" | "individual"
     aliases: tuple[str, ...] = ()
+    registrations: tuple[CompanyRegistration, ...] = ()
 
 
 class LocalSanctionsMatcher:
@@ -67,6 +73,7 @@ class LocalSanctionsMatcher:
         *,
         lists: tuple[str, ...],
         registry_owners: tuple[OwnerRecord, ...] = (),
+        registration: CompanyRegistration | None = None,
     ) -> SanctionsCheckResult:
         now = datetime.now(UTC)
         list_fresh = (now - self.list_updated_at) <= self.max_list_age
@@ -79,12 +86,16 @@ class LocalSanctionsMatcher:
         confirmed_vendor_match = False
 
         # 1. Check the vendor legal entity itself
-        vendor_match = self._match_name(
-            vendor.legal_name,
-            scoped_entries,
-            subject_role="vendor",
-            is_individual=False,
-        )
+        vendor_match = _match_registration(registration, scoped_entries)
+        if vendor_match is None:
+            vendor_match = self._match_name(
+                vendor.legal_name,
+                scoped_entries,
+                subject_role="vendor",
+                is_individual=False,
+            )
+            if vendor_match is not None:
+                vendor_match = replace(vendor_match, match_type="candidate")
         if vendor_match is not None:
             matches.append(vendor_match)
             if vendor_match.match_type == "confirmed":
@@ -120,7 +131,12 @@ class LocalSanctionsMatcher:
             if m is not None:
                 matches.append(m)
 
-        open_candidates = sum(1 for m in matches if m.match_type == "candidate")
+        # A confirmed match that feeds neither R1 nor the ownership total still needs a person.
+        open_candidates = sum(
+            1
+            for m in matches
+            if m.match_type == "candidate" or (m.subject_role != "vendor" and m.ownership_pct <= 0)
+        )
 
         return SanctionsCheckResult(
             confirmed_vendor_match=confirmed_vendor_match,
@@ -157,7 +173,8 @@ class LocalSanctionsMatcher:
                         list_name=entry.list_name,
                         match_type="confirmed",
                         subject_role=subject_role,
-                        is_individual=is_individual,
+                        # A listed person's name must never reach a decision model.
+                        is_individual=is_individual or entry.entity_type == "individual",
                         ownership_pct=ownership_pct,
                         score=1.0,
                     )
@@ -170,11 +187,38 @@ class LocalSanctionsMatcher:
                         list_name=entry.list_name,
                         match_type="candidate",
                         subject_role=subject_role,
-                        is_individual=is_individual,
+                        # A listed person's name must never reach a decision model.
+                        is_individual=is_individual or entry.entity_type == "individual",
                         ownership_pct=ownership_pct,
                         score=round(ratio, 4),
                     )
         return best_candidate
+
+
+def _registration_key(registration: CompanyRegistration) -> tuple[str, str]:
+    number = _NON_ALNUM_RE.sub("", registration.number).upper()
+    return registration.country.strip().upper(), number
+
+
+def _match_registration(
+    registration: CompanyRegistration | None,
+    entries: list[SanctionsEntry],
+) -> SanctionsMatch | None:
+    if registration is None:
+        return None
+    key = _registration_key(registration)
+    if not all(key):
+        return None
+    for entry in entries:
+        if any(_registration_key(listed) == key for listed in entry.registrations):
+            return SanctionsMatch(
+                entity_name=entry.name,
+                list_name=entry.list_name,
+                match_type="confirmed",
+                subject_role="vendor",
+                is_individual=False,
+            )
+    return None
 
 
 def _merge_owners(

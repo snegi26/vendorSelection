@@ -16,8 +16,10 @@ from vendor_screening.core import (
     RiskTier,
     ScreeningMode,
     TradeDirection,
+    largest_request_size,
 )
 from vendor_screening.evidence import (
+    CompanyRegistration,
     LocalSanctionsMatcher,
     OwnerRecord,
     RegistryRecord,
@@ -49,12 +51,14 @@ def _future_date(days: int = 120) -> str:
     return (datetime.now(UTC).date() + timedelta(days=days)).isoformat()
 
 
-def _make_doc(kind: str, text: str = "Holder: Clean Trade Co.\nScope: verified") -> dict[str, str]:
+def _make_doc(kind: str, text: str | None = None) -> dict[str, str]:
+    exp = _future_date()
+    body = text or f"Holder: Clean Trade Co.\nScope: verified\nValid until: {exp}"
     return {
         "kind_expected": kind,
         "uri": f"https://docs.example.com/{kind}.pdf",
-        "inline_text": text,
-        "expires_on": _future_date(),
+        "inline_text": body,
+        "expires_on": exp,
     }
 
 
@@ -75,6 +79,7 @@ def _build_trade_orchestrator(
                 verified=True,
                 legal_name=legal_name,
                 country="CA",
+                registration_number="CA-998877",
                 active=True,
                 owners=(
                     OwnerRecord(
@@ -113,6 +118,7 @@ def _approve_pack_profile(
             question_set=qset.name,
             question_set_hash=qset.content_hash(),
             language="en",
+            questions_per_request=largest_request_size(qset, pack.supplemental_questions()),
             created_by="ml-eng",
             approved_by="cco",
             evaluation_gates=EvaluationGates(
@@ -293,21 +299,21 @@ def test_food_trade_end_to_end_auto_pass_and_extra_question_failures(tmp_path: P
         assert rec["outcome"] == "pass"
         assert rec["reasons"] == ["R15_ALL_CLEAR"]
 
-        # Verify extra questions (including reversed FOOD_CERT_STANDARD__rev) were audited!
+        # Verify extra questions (including reversed PACK_FOOD_CERT_STANDARD__rev) were audited!
         asked_qids = {a["question_id"] for a in rec["answers"]}
         assert {
-            "FOOD_CERT_STANDARD",
-            "FOOD_CERT_STANDARD__rev",
-            "FOOD_BIOSECURITY_CONTROLS",
-            "TRADE_ORIGIN_CONSISTENT",
-            "LABOUR_SUPPLY_CHAIN_DISCLOSURE",
+            "PACK_FOOD_CERT_STANDARD",
+            "PACK_FOOD_CERT_STANDARD__rev",
+            "PACK_FOOD_BIOSECURITY_CONTROLS",
+            "PACK_TRADE_ORIGIN_CONSISTENT",
+            "PACK_LABOUR_SUPPLY_CHAIN_DISCLOSURE",
         }.issubset(asked_qids)
 
-    # Now test origin mismatch (TRADE_ORIGIN_CONSISTENT fails -> R10_CONFLICT -> REVIEW)
+    # Now test origin mismatch (PACK_TRADE_ORIGIN_CONSISTENT fails -> R12_UNCERTAIN -> REVIEW)
     conflict_model = StubDecisionModel(
         provider="stub",
         model_version="stub-1.0.0",
-        overrides={"TRADE_ORIGIN_CONSISTENT": {"yes": 0.15, "no": 0.85}},
+        overrides={"PACK_TRADE_ORIGIN_CONSISTENT": {"yes": 0.15, "no": 0.85}},
     )
     orch_c, _ = _build_trade_orchestrator(
         tmp_path / "conflict",
@@ -321,7 +327,7 @@ def test_food_trade_end_to_end_auto_pass_and_extra_question_failures(tmp_path: P
             f"/v1/screenings/{r2.json()['screening_id']}", headers=_headers()
         ).json()
         assert rec2["outcome"] == "review"
-        assert "R10_CONFLICT" in rec2["reasons"]
+        assert "R12_UNCERTAIN" in rec2["reasons"]
 
 
 def test_natural_resources_trade_missing_conditional_docs_adverse_and_sanctions_block(
@@ -331,7 +337,7 @@ def test_natural_resources_trade_missing_conditional_docs_adverse_and_sanctions_
     adverse_model = StubDecisionModel(
         provider="stub",
         model_version="stub-1.0.0",
-        overrides={"RESOURCE_CONFLICT_FREE_ATTESTATION": {"yes": 0.10, "no": 0.90}},
+        overrides={"PACK_RESOURCE_CONFLICT_FREE_ATTESTATION": {"yes": 0.10, "no": 0.90}},
     )
     orch, _ = _build_trade_orchestrator(
         tmp_path,
@@ -382,7 +388,7 @@ def test_natural_resources_trade_missing_conditional_docs_adverse_and_sanctions_
         ).json()
         assert rec["outcome"] == "review"
         assert "R6_DOCUMENTS" in rec["reasons"]
-        assert "R9_ADVERSE" in rec["reasons"]
+        assert "R12_UNCERTAIN" in rec["reasons"]
         assert "PACK_RESOURCE_CONFLICT_MINERALS" in rec["reasons"]
         assert "PACK_RESOURCE_EUDR_CITES_FORESTRY" in rec["reasons"]
 
@@ -391,7 +397,13 @@ def test_natural_resources_trade_missing_conditional_docs_adverse_and_sanctions_
         tmp_path / "blocked",
         mode=ScreeningMode.AUTO,
         legal_name=legal_name,
-        sanctions_entries=(SanctionsEntry(name=legal_name, list_name="CA_SEMA"),),
+        sanctions_entries=(
+            SanctionsEntry(
+                name=legal_name,
+                list_name="CA_SEMA",
+                registrations=(CompanyRegistration(country="CA", number="CA-998877"),),
+            ),
+        ),
     )
     with TestClient(create_app(orchestrator=orch_blk)) as client:
         r_blk = client.post(

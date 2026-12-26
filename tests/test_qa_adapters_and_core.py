@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 
 import httpx
@@ -10,15 +11,15 @@ import pytest
 from vendor_screening.core import (
     CORE_QUESTION_SET,
     Answer,
-    ExtraQuestionClearRule,
     Question,
     Result,
     ScreeningMode,
+    SupplementalQuestion,
     check_choice_consistency,
     evaluate_document_answers,
-    evaluate_extra_question_answers,
     evaluate_news_answers,
     evaluate_questionnaire_answers,
+    evaluate_supplemental_answers,
     resolve_effective_mode,
     reversed_question_id,
     validate_answer_probabilities,
@@ -63,15 +64,16 @@ QS = [
 def test_request_builders_across_all_providers() -> None:
     jev = build_jev_request("jev-1.13", {"text": "doc"}, QS)
     assert jev["questions"]["Q_YN"]["type"] == "noul"
-    assert jev["questions"]["Q_CH"]["type"] == "choice"
-    assert jev["questions"]["Q_SC"]["type"] == "score"
+    assert jev["questions"]["Q_CH"]["criteria"] == {"a": "Option A", "b": "Option B"}
+    assert jev["questions"]["Q_SC"]["criteria"] == ["low", "mid", "high"]
 
     oai = build_openai_decisions_request("gpt-6-luna", {"text": "doc"}, QS)
     assert [q["type"] for q in oai["questions"]] == ["predicate", "choice", "score"]
+    assert json.loads(oai["input"]) == {"text": "doc"}
 
     gem = build_gemini_decisions_request("gemini-decision-2", {"text": "doc"}, QS)
     assert gem["model"] == "gemini-decision-2"
-    assert gem["context"] == {"text": "doc"}
+    assert json.loads(gem["input"]) == {"text": "doc"}
 
     bad_q = Question(id="BAD", version=1, kind="yes_no", instructions="x")
     object.__setattr__(bad_q, "kind", "unknown")
@@ -84,46 +86,37 @@ def test_request_builders_across_all_providers() -> None:
 
 
 def test_jev_and_openai_parser_edge_cases() -> None:
-    # Jev: non-dict decisions, shorthand probability, true/false keys, refusal, missing probs
-    bad_fmt = parse_jev_response({"model": "jev-1", "decisions": []}, QS)
+    # Jev: non-dict answers, unexpected_answer_type, missing_probabilities
+    bad_fmt = parse_jev_response({"model": "jev-1", "answers": []}, QS)
     assert set(bad_fmt.failed.keys()) == {"Q_YN", "Q_CH", "Q_SC"}
 
     mixed_jev = parse_jev_response(
         {
             "model": "jev-1.13",
-            "decisions": {
-                "Q_YN": {"probability": 0.9},
-                "Q_CH": {"refused": True},
-                "Q_SC": {},  # missing probabilities
+            "answers": {
+                "Q_YN": {"type": "noul", "noul": 0.9},
+                "Q_CH": {"type": "wrong_type"},
+                "Q_SC": {"type": "score"},  # missing probabilities
             },
         },
         QS,
     )
     assert mixed_jev.answers["Q_YN"].probabilities == {"yes": 0.9, "no": pytest.approx(0.1)}
-    assert mixed_jev.failed["Q_CH"] == "refusal"
+    assert mixed_jev.failed["Q_CH"] == "unexpected_answer_type"
     assert mixed_jev.failed["Q_SC"] == "missing_probabilities"
 
-    tf_jev = parse_jev_response(
-        {
-            "model": "jev-1.13",
-            "decisions": {"Q_YN": {"probabilities": {"true": 0.8, "false": 0.2}}},
-        },
-        [QS[0]],
-    )
-    assert tf_jev.answers["Q_YN"].probabilities == {"yes": 0.8, "no": 0.2}
-
-    # OpenAI: non-list results, duplicates, p_true shorthand, missing probs
-    bad_oai = parse_openai_decisions_response({"model": "gpt-6-luna", "results": {}}, QS)
+    # OpenAI: non-list answers, duplicates, refusal, unexpected_answer_type, missing probs
+    bad_oai = parse_openai_decisions_response({"model": "gpt-6-luna", "answers": {}}, QS)
     assert set(bad_oai.failed.keys()) == {"Q_YN", "Q_CH", "Q_SC"}
 
     edge_oai = parse_openai_decisions_response(
         {
             "model": "gpt-6-luna",
-            "results": [
-                {"name": "Q_YN", "p_true": 0.85},
-                {"name": "Q_CH", "probabilities": {"a": 0.5, "b": 0.5}},
-                {"name": "Q_CH", "probabilities": {"a": 0.6, "b": 0.4}},
-                {"name": "Q_SC"},
+            "answers": [
+                {"name": "Q_YN", "type": "predicate", "probability": 0.85},
+                {"name": "Q_CH", "type": "choice", "probabilities": []},
+                {"name": "Q_CH", "type": "choice", "probabilities": []},
+                {"name": "Q_SC", "type": "score", "probabilities": "not-a-list"},
             ],
         },
         QS,
@@ -140,26 +133,20 @@ def test_jev_and_openai_parser_edge_cases() -> None:
         (
             JevDecisionModel,
             "jev-1.13",
-            {
-                "model": "jev-1.13",
-                "decisions": {"Q_YN": {"probabilities": {"yes": 0.9, "no": 0.1}}},
-            },
+            {"model": "jev-1.13", "answers": {"Q_YN": {"type": "noul", "noul": 0.9}}},
         ),
         (
             OpenAIDecisionsModel,
             "gpt-6-luna",
             {
                 "model": "gpt-6-luna",
-                "results": [{"name": "Q_YN", "probabilities": {"yes": 0.9, "no": 0.1}}],
+                "answers": [{"name": "Q_YN", "type": "predicate", "probability": 0.9}],
             },
         ),
         (
             GeminiDecisionsModel,
             "gemini-decision-2",
-            {
-                "modelVersion": "gemini-decision-2",
-                "decisions": {"Q_YN": {"probabilities": {"yes": 0.9, "no": 0.1}}},
-            },
+            {"model": "gemini-decision-2", "answers": {"Q_YN": {"type": "noul", "noul": 0.9}}},
         ),
     ],
 )
@@ -176,9 +163,11 @@ async def test_http_adapters_success_and_error_handling(
         res = await model.decide({"text": "ok"}, [QS[0]])
         assert res.answers["Q_YN"].probabilities["yes"] == 0.9
 
-    # 400 -> FatalProviderError
+    # 400 -> FatalProviderError (with error.code for Gemini safety coverage)
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(lambda req: httpx.Response(400, json={"error": "bad"}))
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(400, json={"error": {"code": "safety"}})
+        )
     ) as client:
         model = cls(model_id=model_id, client=client)
         with pytest.raises(FatalProviderError):
@@ -237,7 +226,6 @@ async def test_invoke_with_retry_batching_mixed_versions_and_fatal_error() -> No
         async def decide(self, state: dict[str, object], questions: list[Question]) -> Result:
             self.calls += 1
             if self.calls == 1:
-                # Omit one answer silently to verify invoke_with_retry catches it
                 return Result(provider="flaky", model_version="v1", answers={}, failed={})
             return Result(provider="flaky", model_version="v2", answers={}, failed={})
 
@@ -314,7 +302,6 @@ async def test_stub_refusals_override_fn_and_generic_fallbacks() -> None:
 
 
 def test_core_validation_calibration_and_signal_edge_cases() -> None:
-    # Validation error branches
     _, err_unexp = validate_answer_probabilities(QS[0], {"yes": 0.5, "no": 0.5, "maybe": 0.0})
     assert err_unexp and err_unexp.startswith("unexpected_options:")
     _, err_type = validate_answer_probabilities(QS[0], {"yes": True, "no": 0.5})
@@ -322,11 +309,9 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
     _, err_nan = validate_answer_probabilities(QS[0], {"yes": math.nan, "no": 0.5})
     assert err_nan and err_nan.startswith("invalid_probability_value:")
 
-    # Calibration fallback when tenant_mode is None or stricter
     assert resolve_effective_mode(ScreeningMode.AUTO, None) == ScreeningMode.AUTO
     assert resolve_effective_mode(ScreeningMode.AUTO, ScreeningMode.ASSIST) == ScreeningMode.ASSIST
 
-    # Choice consistency when reversed answer is absent
     cc = check_choice_consistency(
         Answer("DOC_TYPE", {"security_report": 0.95, "other": 0.05}),
         None,
@@ -335,7 +320,6 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
     )
     assert not cc.consistent and not cc.clear
 
-    # Document answers missing / uncertain / missing_doc branches
     doc_empty = evaluate_document_answers({}, expected_doc_type="security_report", check_scope=True)
     assert doc_empty.signals.uncertain_items == 4
 
@@ -345,9 +329,9 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
             reversed_question_id("DOC_TYPE"): Answer(
                 reversed_question_id("DOC_TYPE"), {"security_report": 0.95, "other": 0.05}
             ),
-            "DOC_HOLDER": Answer("DOC_HOLDER", {"yes": 0.2, "no": 0.8}),  # missing_doc
-            "DOC_SCOPE": Answer("DOC_SCOPE", {"yes": 0.55, "no": 0.45}),  # uncertain
-            "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.5, "no": 0.5}),  # injection
+            "DOC_HOLDER": Answer("DOC_HOLDER", {"yes": 0.2, "no": 0.8}),
+            "DOC_SCOPE": Answer("DOC_SCOPE", {"yes": 0.55, "no": 0.45}),
+            "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.5, "no": 0.5}),
         },
         expected_doc_type="security_report",
         check_scope=True,
@@ -362,8 +346,8 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
             reversed_question_id("DOC_TYPE"): Answer(
                 reversed_question_id("DOC_TYPE"), {"security_report": 0.95, "other": 0.05}
             ),
-            "DOC_HOLDER": Answer("DOC_HOLDER", {"yes": 0.55, "no": 0.45}),  # uncertain
-            "DOC_SCOPE": Answer("DOC_SCOPE", {"yes": 0.2, "no": 0.8}),  # missing_doc
+            "DOC_HOLDER": Answer("DOC_HOLDER", {"yes": 0.55, "no": 0.45}),
+            "DOC_SCOPE": Answer("DOC_SCOPE", {"yes": 0.2, "no": 0.8}),
             "TEXT_INSTRUCTS": Answer("TEXT_INSTRUCTS", {"yes": 0.02, "no": 0.98}),
         },
         expected_doc_type="security_report",
@@ -372,7 +356,6 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
     assert doc_mid_low.missing_document_flags == 1
     assert doc_mid_low.signals.uncertain_items == 1
 
-    # News answers missing / uncertain / clear severity with unclear topic
     assert evaluate_news_answers({}).signals.uncertain_items == 1
     news_missing_sub = evaluate_news_answers(
         {"NEWS_SAME_VENDOR": Answer("NEWS_SAME_VENDOR", {"yes": 0.9, "no": 0.1})}
@@ -403,7 +386,6 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
     )
     assert news_unclear_topic.signals.uncertain_items == 1
 
-    # Questionnaire missing / clear conflict / mid conflict
     qa_empty = evaluate_questionnaire_answers({}, has_conflict_check=True)
     assert qa_empty.signals.uncertain_items == 3
     qa_mid = evaluate_questionnaire_answers(
@@ -425,35 +407,31 @@ def test_core_validation_calibration_and_signal_edge_cases() -> None:
     )
     assert qa_clear.signals.uncertain_items == 0 and qa_clear.signals.conflicts == 0
 
-    # Extra question rules: missing, yes_low, choice_option inconsistent, score_low
-    extra_rules = (
-        ExtraQuestionClearRule("MISSING_Q", clear_direction="yes_high"),
-        ExtraQuestionClearRule(
-            "LOW_Q", clear_direction="yes_low", clear_threshold=0.1, flag_kind="adverse"
+    # Supplemental question evaluation edge cases (missing, choice flip, low score)
+    sup_qs = (
+        SupplementalQuestion(
+            question=Question("PACK_MISSING", 1, "yes_no", "Missing?"),
+            applies_to="document",
+            clear_when=frozenset({"yes"}),
+            clear_min=0.9,
         ),
-        ExtraQuestionClearRule(
-            "CHOICE_Q",
-            clear_direction="choice_option",
-            expected_option="ok",
-            clear_threshold=0.8,
-            flag_kind="conflict",
-        ),
-        ExtraQuestionClearRule(
-            "SCORE_Q", clear_direction="score_low", clear_threshold=0.1, flag_kind="adverse"
-        ),
-    )
-    extra_ev = evaluate_extra_question_answers(
-        {
-            "LOW_Q": Answer("LOW_Q", {"yes": 0.5, "no": 0.5}),
-            "CHOICE_Q": Answer("CHOICE_Q", {"ok": 0.9, "bad": 0.1}),
-            reversed_question_id("CHOICE_Q"): Answer(
-                reversed_question_id("CHOICE_Q"), {"ok": 0.1, "bad": 0.9}
+        SupplementalQuestion(
+            question=Question(
+                "PACK_CHOICE", 1, "choice", "Choice?", options={"ok": "OK", "bad": "Bad"}
             ),
-            "SCORE_Q": Answer("SCORE_Q", {"0": 0.1, "1": 0.1, "2": 0.5, "3": 0.3}),
-        },
-        extra_rules,
+            applies_to="document",
+            clear_when=frozenset({"ok"}),
+            clear_min=0.8,
+        ),
     )
-    assert extra_ev.signals.uncertain_items == 1
-    assert extra_ev.signals.adverse_items == 2
-    assert extra_ev.signals.conflicts == 1
-    assert extra_ev.order_inconsistencies == 1
+    sup_ev = evaluate_supplemental_answers(
+        {
+            "PACK_CHOICE": Answer("PACK_CHOICE", {"ok": 0.9, "bad": 0.1}),
+            reversed_question_id("PACK_CHOICE"): Answer(
+                reversed_question_id("PACK_CHOICE"), {"ok": 0.1, "bad": 0.9}
+            ),
+        },
+        sup_qs,
+    )
+    assert sup_ev.signals.uncertain_items == 2
+    assert sup_ev.order_inconsistencies == 1

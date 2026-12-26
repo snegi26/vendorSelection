@@ -11,6 +11,7 @@ sanctions_lists:
 expiry_days: 365
 review_sla_hours: 48
 risk_tiers:
+  currency: CAD
   low_max_annual_spend: "50000.00"
   medium_max_annual_spend: "250000.00"
   high_risk_countries:

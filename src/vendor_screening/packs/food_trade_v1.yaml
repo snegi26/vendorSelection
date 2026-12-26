@@ -55,6 +55,7 @@ sanctions_lists:
 expiry_days: 180
 review_sla_hours: 24
 risk_tiers:
+  currency: CAD
   low_max_annual_spend: "25000.00"
   medium_max_annual_spend: "150000.00"
   high_risk_countries:
@@ -66,7 +67,7 @@ risk_tiers:
     - MM
     - VE
 extra_questions:
-  - id: FOOD_CERT_STANDARD
+  - id: PACK_FOOD_CERT_STANDARD
     version: 1
     kind: choice
     instructions: What food safety management standard does this certificate attest to?
@@ -78,12 +79,10 @@ extra_questions:
     applies_to: document
     document_kinds:
       - food_safety_certificate
-    clear_direction: choice_option
-    expected_option: gfsi_or_iso22000
-    clear_threshold: 0.8
-    max_order_delta: 0.15
-    flag_kind: uncertain
-  - id: FOOD_BIOSECURITY_CONTROLS
+    clear_when:
+      - gfsi_or_iso22000
+    clear_min: 0.8
+  - id: PACK_FOOD_BIOSECURITY_CONTROLS
     version: 1
     kind: yes_no
     instructions: Does the certificate confirm sanitary, phytosanitary, or cold-chain controls covering the declared food commodities?
@@ -91,10 +90,10 @@ extra_questions:
     document_kinds:
       - food_safety_certificate
       - phytosanitary_or_health_certificate
-    clear_direction: yes_high
-    clear_threshold: 0.9
-    flag_kind: uncertain
-  - id: TRADE_ORIGIN_CONSISTENT
+    clear_when:
+      - "yes"
+    clear_min: 0.9
+  - id: PACK_TRADE_ORIGIN_CONSISTENT
     version: 1
     kind: yes_no
     instructions: Does the document state an origin and exporter consistent with the declared vendor and trade corridor?
@@ -104,19 +103,19 @@ extra_questions:
       - import_permit
       - export_certificate
       - eudr_geolocation_attestation
-    clear_direction: yes_high
-    clear_threshold: 0.9
-    flag_kind: conflict
-  - id: LABOUR_SUPPLY_CHAIN_DISCLOSURE
+    clear_when:
+      - "yes"
+    clear_min: 0.9
+  - id: PACK_LABOUR_SUPPLY_CHAIN_DISCLOSURE
     version: 1
     kind: yes_no
     instructions: Does the declaration explicitly attest to forced and child labour controls across upstream food supply chains (Canada Bill S-211 / US UFLPA)?
     applies_to: document
     document_kinds:
       - forced_labour_attestation
-    clear_direction: yes_high
-    clear_threshold: 0.9
-    flag_kind: uncertain
+    clear_when:
+      - "yes"
+    clear_min: 0.9
 review_rules:
   - code: PACK_FOOD_MISSING_TRADE_METADATA
     description: Require trade direction, commodities/HS codes, and origin/destination corridor for food trade screenings

@@ -19,7 +19,7 @@ from vendor_screening.core.questions import (
     DEFAULT_THRESHOLDS,
     combine_signals,
     evaluate_document_answers,
-    evaluate_extra_question_answers,
+    evaluate_supplemental_answers,
     expand_choice_questions_with_reversal,
 )
 from vendor_screening.core.types import Facts, Question
@@ -102,10 +102,11 @@ def create_workbench_router(
             q_by_id["DOC_SCOPE"],
             q_by_id["TEXT_INSTRUCTS"],
         ]
-        extra_rules = pack.extra_question_rules_for_document(body.kind_expected)
-        for rule in extra_rules:
-            if rule.question_id in q_by_id:
-                doc_questions.append(q_by_id[rule.question_id])
+        extras = [
+            s for s in pack.supplemental_questions() if s.applies("document", body.kind_expected)
+        ]
+        for s in extras:
+            doc_questions.append(s.question)
 
         expanded = expand_choice_questions_with_reversal(doc_questions)
         redacted_text = redact_for_model(
@@ -128,10 +129,10 @@ def create_workbench_router(
                 thresholds=active_thresholds,
             )
         ]
-        if extra_rules:
+        if extras:
             evals.append(
-                evaluate_extra_question_answers(
-                    result.answers, extra_rules, thresholds=active_thresholds
+                evaluate_supplemental_answers(
+                    result.answers, extras, thresholds=active_thresholds
                 )
             )
 

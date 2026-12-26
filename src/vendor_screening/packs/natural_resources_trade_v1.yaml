@@ -97,6 +97,7 @@ sanctions_lists:
 expiry_days: 180
 review_sla_hours: 24
 risk_tiers:
+  currency: CAD
   low_max_annual_spend: "25000.00"
   medium_max_annual_spend: "200000.00"
   high_risk_countries:
@@ -113,7 +114,7 @@ risk_tiers:
     - SD
     - ML
 extra_questions:
-  - id: RESOURCE_CHAIN_OF_CUSTODY
+  - id: PACK_RESOURCE_CHAIN_OF_CUSTODY
     version: 1
     kind: yes_no
     instructions: Does this document establish verifiable chain-of-custody from extraction site or concession to the exporter?
@@ -123,10 +124,10 @@ extra_questions:
       - conflict_minerals_cmrt
       - kimberley_process_certificate
       - eudr_geolocation_attestation
-    clear_direction: yes_high
-    clear_threshold: 0.9
-    flag_kind: uncertain
-  - id: RESOURCE_CONFLICT_FREE_ATTESTATION
+    clear_when:
+      - "yes"
+    clear_min: 0.9
+  - id: PACK_RESOURCE_CONFLICT_FREE_ATTESTATION
     version: 1
     kind: yes_no
     instructions: Does the filing confirm conflict-free and non-sanctioned smelter, refiner, or concession sourcing (OECD / Kimberley / CITES)?
@@ -135,10 +136,10 @@ extra_questions:
       - conflict_minerals_cmrt
       - kimberley_process_certificate
       - cites_permit
-    clear_direction: yes_high
-    clear_threshold: 0.9
-    flag_kind: adverse
-  - id: RESOURCE_PERMIT_STANDING
+    clear_when:
+      - "yes"
+    clear_min: 0.9
+  - id: PACK_RESOURCE_PERMIT_STANDING
     version: 1
     kind: choice
     instructions: What is the regulatory standing of the extraction, forestry, or environmental permit?
@@ -151,21 +152,19 @@ extra_questions:
     document_kinds:
       - extraction_or_forestry_permit
       - environmental_compliance_certificate
-    clear_direction: choice_option
-    expected_option: active_in_good_standing
-    clear_threshold: 0.85
-    max_order_delta: 0.15
-    flag_kind: uncertain
-  - id: LABOUR_SUPPLY_CHAIN_DISCLOSURE
+    clear_when:
+      - active_in_good_standing
+    clear_min: 0.85
+  - id: PACK_RESOURCE_LABOUR_DISCLOSURE
     version: 1
     kind: yes_no
     instructions: Does the declaration explicitly attest to forced and child labour controls across extraction and upstream mineral/forestry tiers (Canada Bill S-211 / US UFLPA)?
     applies_to: document
     document_kinds:
       - forced_labour_attestation
-    clear_direction: yes_high
-    clear_threshold: 0.9
-    flag_kind: uncertain
+    clear_when:
+      - "yes"
+    clear_min: 0.9
 review_rules:
   - code: PACK_RESOURCE_MISSING_TRADE_METADATA
     description: Require trade direction, commodities/HS codes, and origin/destination corridor for natural resources trade screenings

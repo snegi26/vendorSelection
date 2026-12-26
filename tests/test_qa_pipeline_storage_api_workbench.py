@@ -126,7 +126,7 @@ async def test_evidence_quote_empty_sanctions_candidates_and_stubs() -> None:
         directors=("Ivan Suspect",),
     )
     sres = await matcher.check(vendor, lists=("CA_SEMA", "US_OFAC"))
-    assert sres.open_list_candidates == 1
+    assert sres.open_list_candidates == 2
     assert any(m.subject_role == "director" and m.match_type == "confirmed" for m in sres.matches)
 
     # StubDocumentFetcher URI lookup & FileNotFoundError
@@ -166,6 +166,7 @@ def test_pack_validation_edge_cases(tmp_path: Path) -> None:
                 "sanctions_lists": ["CA_SEMA"],
                 "expiry_days": 30,
                 "risk_tiers": {
+                    "currency": "CAD",
                     "low_max_annual_spend": "50000",
                     "medium_max_annual_spend": "10000",  # invalid: low >= medium
                 },
@@ -182,6 +183,7 @@ def test_pack_validation_edge_cases(tmp_path: Path) -> None:
                 "sanctions_lists": ["CA_SEMA"],
                 "expiry_days": 30,
                 "risk_tiers": {
+                    "currency": "CAD",
                     "low_max_annual_spend": "10000",
                     "medium_max_annual_spend": "50000",
                 },
@@ -207,6 +209,7 @@ def test_pack_validation_edge_cases(tmp_path: Path) -> None:
             "sanctions_lists": ["CA_SEMA"],
             "expiry_days": 30,
             "risk_tiers": {
+                "currency": "CAD",
                 "low_max_annual_spend": "10000",
                 "medium_max_annual_spend": "50000",
             },

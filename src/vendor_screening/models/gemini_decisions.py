@@ -10,6 +10,7 @@ Provider characteristics from spec:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -28,11 +29,11 @@ def build_gemini_decisions_request(
     state: Mapping[str, Any],
     questions: Sequence[Question],
 ) -> dict[str, Any]:
-    """Build Gemini Decision 2 request (Jev-compatible schema with camelCase fields)."""
+    """Build a Gemini request: Jev's question format, with the state as text ``input``."""
     base = build_jev_request(model_id, state, questions)
     return {
         "model": base["model"],
-        "context": base["state"],
+        "input": json.dumps(base["state"], ensure_ascii=False),
         "questions": base["questions"],
     }
 
@@ -43,24 +44,24 @@ def parse_gemini_decisions_response(
     *,
     provider: str = "gemini_decisions",
 ) -> Result:
-    """Parse Gemini Decision 2 response, handling whole-request refusals explicitly."""
-    model_version = str(payload.get("modelVersion") or payload.get("model") or "")
+    """Parse a Gemini response, whose answers match Jev's format.
 
-    # Gemini reports safety / policy refusals at the request level.
-    block_reason = payload.get("blockReason") or payload.get("refusal")
-    if block_reason:
-        return Result(
-            provider=provider,
-            model_version=model_version,
-            answers={},
-            failed={q.id: f"refusal:{block_reason}" for q in questions},
-        )
+    The documented response does not name the model. When it is absent ``model_version``
+    stays empty rather than echoing the request, so no calibration profile can match and
+    every vendor goes to review.
+    """
+    return parse_jev_response(payload, questions, provider=provider)
 
-    normalized = {
-        "model_version": model_version,
-        "decisions": payload.get("decisions"),
-    }
-    return parse_jev_response(normalized, questions, provider=provider)
+
+def _error_code(resp: httpx.Response) -> str | None:
+    """Return the provider's error code, e.g. ``safety`` for a blocked input."""
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, Mapping) else None
+    code = error.get("code") if isinstance(error, Mapping) else None
+    return str(code) if code else None
 
 
 class GeminiDecisionsModel:
@@ -123,7 +124,8 @@ class GeminiDecisionsModel:
         if resp.status_code == 429 or resp.status_code >= 500:
             raise TransientProviderError(f"http_{resp.status_code}")
         if resp.status_code >= 400:
-            raise FatalProviderError(f"http_{resp.status_code}")
+            code = _error_code(resp)
+            raise FatalProviderError(f"http_{resp.status_code}" + (f":{code}" if code else ""))
 
         data = resp.json()
         if not isinstance(data, Mapping):

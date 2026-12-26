@@ -22,16 +22,17 @@ def auto_pass_allowed(
     question_set: str,
     language: str,
     *,
-    question_set_hash: str | None = None,
-    questions_per_request: int | None = None,
-    capabilities: Capabilities | None = None,
+    question_set_hash: str,
+    questions_per_request: int,
+    capabilities: Capabilities,
 ) -> bool:
     """Return True only when an approved calibration profile exactly matches the run.
 
-    Hardened beyond the minimal 4-tuple check:
+    Hardened beyond the minimal 4-tuple check. Every item is mandatory: a profile that
+    leaves one unrecorded is treated as uncalibrated, never as exempt.
     - Enforces four-eyes separation when ``created_by`` is recorded.
-    - Enforces exact ``question_set_hash`` match when provided (wording drift invalidates).
-    - Enforces matching ``questions_per_request`` batch size when pinned on the profile.
+    - Enforces exact ``question_set_hash`` match (wording drift invalidates).
+    - Enforces matching ``questions_per_request`` (see ``largest_request_size``).
     - Enforces provider capabilities required for auto-pass (full probabilities, fixed version).
     - Enforces recorded evaluation gates (0 false passes in >= 300 risky cases, 0 injection passes).
     """
@@ -49,24 +50,16 @@ def auto_pass_allowed(
     ):
         return False
 
-    if (
-        question_set_hash is not None
-        and p.question_set_hash is not None
-        and p.question_set_hash != question_set_hash
-    ):
+    if p.question_set_hash != question_set_hash:
         return False
 
-    if (
-        questions_per_request is not None
-        and p.questions_per_request is not None
-        and p.questions_per_request != questions_per_request
-    ):
+    if p.questions_per_request != questions_per_request:
         return False
 
-    if capabilities is not None and not capabilities.supports_auto_pass:
+    if not capabilities.supports_auto_pass:
         return False
 
-    return not (p.evaluation_gates is not None and not p.evaluation_gates.passed())
+    return p.evaluation_gates is not None and p.evaluation_gates.passed()
 
 
 def validate_tenant_mode(

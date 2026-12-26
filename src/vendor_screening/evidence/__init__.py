@@ -1,6 +1,12 @@
 """Evidence interfaces, quote verification, PII redaction, SSRF protection, and sanctions."""
 
+from vendor_screening.evidence.expiry import (
+    ExpiryAssessment,
+    assess_expiry,
+    parse_unambiguous_date,
+)
 from vendor_screening.evidence.interfaces import (
+    CompanyRegistration,
     CrossReader,
     CrossReadFinding,
     DocumentFetcher,
@@ -42,11 +48,13 @@ from vendor_screening.evidence.stubs import (
 )
 
 __all__ = [
+    "CompanyRegistration",
     "CrossReadFinding",
     "CrossReader",
     "DocumentFetcher",
     "DocumentInput",
     "EvidenceDocument",
+    "ExpiryAssessment",
     "ExtractedFact",
     "FactExtractor",
     "LocalSanctionsMatcher",
@@ -70,8 +78,10 @@ __all__ = [
     "UnsafeDocumentURIError",
     "VendorProfile",
     "VerifiedFact",
+    "assess_expiry",
     "canonicalize_text",
     "normalize_entity_name",
+    "parse_unambiguous_date",
     "redact_for_model",
     "validate_document_uri",
     "verify_extracted_quotes",

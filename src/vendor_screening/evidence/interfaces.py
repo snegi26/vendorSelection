@@ -86,6 +86,14 @@ class QuestionnaireItem:
 
 
 @dataclass(frozen=True)
+class CompanyRegistration:
+    """A company number, which is only unique within its country."""
+
+    country: str
+    number: str
+
+
+@dataclass(frozen=True)
 class SanctionsMatch:
     entity_name: str
     list_name: str
@@ -141,6 +149,7 @@ class SanctionsMatcher(Protocol):
         *,
         lists: tuple[str, ...],
         registry_owners: tuple[OwnerRecord, ...] = (),
+        registration: CompanyRegistration | None = None,
     ) -> SanctionsCheckResult: ...
 
 

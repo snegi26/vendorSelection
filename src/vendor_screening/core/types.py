@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Literal
 
 Kind = Literal["yes_no", "choice", "score"]
+EvidenceKind = Literal["document", "news", "questionnaire"]
 
 
 class Outcome(StrEnum):
@@ -57,20 +58,6 @@ class TradeDirection(StrEnum):
     IMPORT = "import"
     EXPORT = "export"
     BOTH = "both"
-
-
-@dataclass(frozen=True)
-class ExtraQuestionClearRule:
-    """Generic threshold & signal mapping for pack-defined extra questions."""
-
-    question_id: str
-    applies_to: Literal["document", "questionnaire", "news"] = "document"
-    document_kinds: tuple[str, ...] = ()  # empty => applies to all documents
-    clear_direction: Literal["yes_high", "yes_low", "choice_option", "score_low"] = "yes_high"
-    expected_option: str | None = None
-    clear_threshold: float = 0.9
-    max_order_delta: float = 0.15
-    flag_kind: Literal["uncertain", "adverse", "conflict"] = "uncertain"
 
 
 @dataclass(frozen=True)
@@ -118,6 +105,22 @@ class Question:
         if self.kind == "score":
             return frozenset(str(i) for i in range(len(self.levels)))
         raise ValueError(f"Unsupported question kind: {self.kind}")
+
+
+@dataclass(frozen=True)
+class SupplementalQuestion:
+    """A pack-added question. It can only raise doubt (R12), never clear anything."""
+
+    question: Question
+    applies_to: EvidenceKind
+    clear_when: frozenset[str]  # acceptable answer keys; anything else is uncertain
+    clear_min: float = 0.9  # minimum combined probability of the acceptable answers
+    document_kinds: frozenset[str] = frozenset()  # empty: every document
+
+    def applies(self, evidence_kind: EvidenceKind, document_kind: str | None = None) -> bool:
+        if self.applies_to != evidence_kind:
+            return False
+        return not self.document_kinds or document_kind in self.document_kinds
 
 
 @dataclass(frozen=True)
