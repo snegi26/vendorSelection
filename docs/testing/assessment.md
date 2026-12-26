@@ -62,7 +62,7 @@ architecture test, and adapter tests. Its gaps were in behaviour, not lines:
 | Area | Before | Now | What is still missing |
 |---|---|---|---|
 | Policy logic | Strong | Strong, with property-based tests | – |
-| Sanctions matching | Weak | Scripts, accents, word order and missing lists handled | A run against the live files; transliteration; tuning for false matches |
+| Sanctions matching | Weak | Scripts, accents, word order and missing lists handled | Transliteration; tuning for false matches |
 | Tenant isolation | Partial | Verified identity; tested in the app and on Postgres | Key rotation |
 | Model quality | None | Framework, 47 cases, 10 attacks | A live run, real cases, a second labeller |
 | Provider contracts | Partial | Tested against documented formats | Recorded real responses |
@@ -73,14 +73,13 @@ architecture test, and adapter tests. Its gaps were in behaviour, not lines:
 parts,** because no live model has been evaluated.
 
 **Production readiness: ready for a pilot in assist mode on test data once real sources are connected,
-and not ready for automatic passes.** The official sanctions lists have a loader, not yet run against
-the live files. Every other evidence source is a stub, and no live model has been evaluated.
+and not ready for automatic passes.** The official sanctions lists load from the live files. Every other evidence source is a stub, and no live model has been evaluated.
 
 ## Remaining work
 
 | Step | Work | Unlocks |
 |---|---|---|
-| 1 | Run the sanctions loader against the live files; connect registry, news and document sources | Pilot |
+| 1 | Tune sanctions matching on labelled examples; connect registry, news and document sources | Pilot |
 | 2 | Metrics, traces and cost records; circuit breaker; parallel model calls | Pilot under load |
 | 3 | Re-screening triggers, webhook delivery and overdue-review escalation on a schedule | Unattended use |
 | 4 | Real labelled cases, a live evaluation, and calibration linked to its report | Automatic passes |

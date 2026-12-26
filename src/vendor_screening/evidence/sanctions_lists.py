@@ -150,35 +150,54 @@ _US_COMPANY_IDS = frozenset(
         "Business Registration Number",
         "Commercial Registry Number",
         "Business Number",
+        "Public Registration Number",
+        "Unified Social Credit Code (USCC)",
     }
 )
-# OFAC writes country names. A country missing here only loses the match on company number; the
-# name is still matched.
+# OFAC writes country names. These are the ones in use in December 2026. A new one would only lose
+# the match on company number; the name is still matched.
 _US_COUNTRY_CODES = {
-    "Afghanistan": "AF", "Armenia": "AM", "Austria": "AT", "Azerbaijan": "AZ", "Bahrain": "BH",
-    "Belarus": "BY", "Belgium": "BE", "Bulgaria": "BG", "Burma": "MM", "Canada": "CA",
-    "Cayman Islands": "KY", "China": "CN", "Colombia": "CO", "Cuba": "CU", "Cyprus": "CY",
-    "Czech Republic": "CZ", "Ecuador": "EC", "Egypt": "EG", "Estonia": "EE", "Finland": "FI",
-    "France": "FR", "Georgia": "GE", "Germany": "DE", "Greece": "GR", "Guatemala": "GT",
-    "Hong Kong": "HK", "Hungary": "HU", "India": "IN", "Indonesia": "ID", "Iran": "IR",
-    "Iraq": "IQ", "Ireland": "IE", "Israel": "IL", "Italy": "IT", "Japan": "JP", "Jordan": "JO",
-    "Kazakhstan": "KZ", "Korea, North": "KP", "Korea, South": "KR", "Kuwait": "KW",
-    "Kyrgyzstan": "KG", "Latvia": "LV", "Lebanon": "LB", "Liechtenstein": "LI", "Lithuania": "LT",
-    "Luxembourg": "LU", "Malaysia": "MY", "Malta": "MT", "Marshall Islands": "MH",
-    "Mexico": "MX", "Moldova": "MD", "Netherlands": "NL", "Nicaragua": "NI", "Nigeria": "NG",
-    "Oman": "OM", "Pakistan": "PK", "Panama": "PA", "Poland": "PL", "Qatar": "QA",
-    "Romania": "RO", "Russia": "RU", "Saudi Arabia": "SA", "Serbia": "RS", "Seychelles": "SC",
-    "Singapore": "SG", "Slovakia": "SK", "Slovenia": "SI", "South Africa": "ZA", "Spain": "ES",
-    "Sudan": "SD", "Sweden": "SE", "Switzerland": "CH", "Syria": "SY", "Taiwan": "TW",
-    "Tajikistan": "TJ", "Thailand": "TH", "Turkey": "TR", "Turkmenistan": "TM", "Ukraine": "UA",
-    "United Arab Emirates": "AE", "United Kingdom": "GB", "United States": "US",
-    "Uzbekistan": "UZ", "Venezuela": "VE", "Vietnam": "VN", "Virgin Islands, British": "VG",
-    "Yemen": "YE",
+    "Afghanistan": "AF", "Angola": "AO", "Argentina": "AR", "Armenia": "AM", "Australia": "AU",
+    "Austria": "AT", "Azerbaijan": "AZ", "Bahamas, The": "BS", "Bahrain": "BH", "Bangladesh": "BD",
+    "Belarus": "BY", "Belgium": "BE", "Belize": "BZ", "Benin": "BJ", "Bermuda": "BM",
+    "Bolivia": "BO", "Bosnia and Herzegovina": "BA", "Brazil": "BR", "Bulgaria": "BG",
+    "Burma": "MM", "Cambodia": "KH", "Canada": "CA", "Cayman Islands": "KY",
+    "Central African Republic": "CF", "China": "CN", "Colombia": "CO",
+    "Congo, Democratic Republic of the": "CD", "Costa Rica": "CR", "Cote d Ivoire": "CI",
+    "Croatia": "HR", "Cuba": "CU", "Cyprus": "CY", "Czech Republic": "CZ", "Djibouti": "DJ",
+    "Dominican Republic": "DO", "Ecuador": "EC", "Egypt": "EG", "Estonia": "EE", "Finland": "FI",
+    "France": "FR", "Georgia": "GE", "Germany": "DE", "Gibraltar": "GI", "Greece": "GR",
+    "Guatemala": "GT", "Guernsey": "GG", "Honduras": "HN", "Hong Kong": "HK", "Hungary": "HU",
+    "India": "IN", "Indonesia": "ID", "Iran": "IR", "Iraq": "IQ", "Ireland": "IE", "Israel": "IL",
+    "Italy": "IT", "Japan": "JP", "Jersey": "JE", "Jordan": "JO", "Kazakhstan": "KZ",
+    "Kenya": "KE", "Korea, North": "KP", "Korea, South": "KR", "Kosovo": "XK", "Kuwait": "KW",
+    "Kyrgyzstan": "KG", "Laos": "LA", "Latvia": "LV", "Lebanon": "LB", "Liberia": "LR",
+    "Libya": "LY", "Liechtenstein": "LI", "Lithuania": "LT", "Luxembourg": "LU", "Macau": "MO",
+    "Malaysia": "MY", "Maldives": "MV", "Malta": "MT", "Man, Isle of": "IM",
+    "Marshall Islands": "MH", "Mauritius": "MU", "Mexico": "MX", "Moldova": "MD", "Monaco": "MC",
+    "Mongolia": "MN", "Montenegro": "ME", "Mozambique": "MZ", "Namibia": "NA", "Netherlands": "NL",
+    "New Zealand": "NZ", "Nicaragua": "NI", "Nigeria": "NG",
+    "North Macedonia, The Republic of": "MK", "Norway": "NO", "Oman": "OM", "Pakistan": "PK",
+    "Palau": "PW", "Palestinian": "PS", "Panama": "PA", "Paraguay": "PY", "Peru": "PE",
+    "Philippines": "PH", "Poland": "PL", "Portugal": "PT", "Qatar": "QA", "Romania": "RO",
+    "Russia": "RU", "Rwanda": "RW", "Saint Kitts and Nevis": "KN",
+    "Saint Vincent and the Grenadines": "VC", "San Marino": "SM", "Saudi Arabia": "SA",
+    "Serbia": "RS", "Seychelles": "SC", "Sierra Leone": "SL", "Singapore": "SG", "Slovakia": "SK",
+    "Slovenia": "SI", "Somalia": "SO", "South Africa": "ZA", "South Sudan": "SS", "Spain": "ES",
+    "Sri Lanka": "LK", "Sudan": "SD", "Sweden": "SE", "Switzerland": "CH", "Syria": "SY",
+    "Taiwan": "TW", "Tajikistan": "TJ", "Thailand": "TH", "Tunisia": "TN", "Turkey": "TR",
+    "Turkmenistan": "TM", "Uganda": "UG", "Ukraine": "UA", "United Arab Emirates": "AE",
+    "United Kingdom": "GB", "United States": "US", "Uruguay": "UY", "Uzbekistan": "UZ",
+    "Venezuela": "VE", "Vietnam": "VN", "Virgin Islands, British": "VG", "Yemen": "YE",
+    "Zambia": "ZM", "Zimbabwe": "ZW",
 }  # fmt: skip
 
 
 def _parse_ofac(content: bytes, *, review_only: bool) -> ParsedList:
     root = _parse_xml(content, "sdnList")
+    stated, found = _text(root, "publshInformation/Record_Count"), len(root.findall("sdnEntry"))
+    if stated != str(found):
+        raise SanctionsDataError(f"OFAC states {stated or 'no'} records, but the file has {found}.")
     result = ParsedList()
     for node in root.iter("sdnEntry"):
         kind = _text(node, "sdnType")
