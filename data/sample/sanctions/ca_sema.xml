@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SAMPLE. Every name here is invented. Layout follows the Global Affairs Canada XML file. -->
+<data-set>
+  <record>
+    <Country-Pays>Sample / Exemple</Country-Pays>
+    <EntityOrShip-EntiteOuNavire>Zorvania Heavy Industries / Industries lourdes de Zorvanie (also known as ZHI Group)</EntityOrShip-EntiteOuNavire>
+    <Aliases-Alias>Zorvania Machine Works, Ltd.; Russian: Зорванские тяжёлые машины</Aliases-Alias>
+    <Schedule-Annexe>1, Part 2</Schedule-Annexe>
+    <Item-NumeroDarticle>1</Item-NumeroDarticle>
+    <DateOfListing-DateDinscription>2026-01-15</DateOfListing-DateDinscription>
+  </record>
+  <record>
+    <Country-Pays>Sample / Exemple</Country-Pays>
+    <LastName-NomDeFamille>Primerov</LastName-NomDeFamille>
+    <GivenName-Prenom>Testislav Obrazcovich</GivenName-Prenom>
+    <Aliases-Alias>Тестислав Примеров</Aliases-Alias>
+    <DateOfBirthOrShipBuildDate-DateDeNaissanceOuDateDeConstructionDuNavire>1960-01-01</DateOfBirthOrShipBuildDate-DateDeNaissanceOuDateDeConstructionDuNavire>
+    <Schedule-Annexe>1, Part 1</Schedule-Annexe>
+    <Item-NumeroDarticle>2</Item-NumeroDarticle>
+    <DateOfListing-DateDinscription>2026-01-15</DateOfListing-DateDinscription>
+  </record>
+  <record>
+    <Country-Pays>Sample / Exemple</Country-Pays>
+    <EntityOrShip-EntiteOuNavire>Sample Tanker One</EntityOrShip-EntiteOuNavire>
+    <TitleOrShipType-TitreOuTypeDeNavire>Oil Tanker | Pétrolier</TitleOrShipType-TitreOuTypeDeNavire>
+    <ShipIMONumber-NumeroOMIDuNavire>0000001</ShipIMONumber-NumeroOMIDuNavire>
+    <Schedule-Annexe>1, Part 3</Schedule-Annexe>
+    <Item-NumeroDarticle>3</Item-NumeroDarticle>
+    <DateOfListing-DateDinscription>2026-01-15</DateOfListing-DateDinscription>
+  </record>
+</data-set>

@@ -39,9 +39,12 @@ from vendor_screening.evidence.interfaces import (
     DocumentInput,
     OwnerRecord,
     QuestionnaireItem,
+    SanctionsMatcher,
     TradeProfile,
     VendorProfile,
 )
+from vendor_screening.evidence.sanctions import LocalSanctionsMatcher
+from vendor_screening.evidence.sanctions_lists import FolderSanctionsMatcher
 from vendor_screening.models.config import ScreeningSettings, build_decision_model
 from vendor_screening.packs.schema import PackRegistry
 from vendor_screening.pipeline.orchestrator import (
@@ -177,6 +180,16 @@ async def _recover_stalled_forever(orchestrator: ScreeningOrchestrator) -> None:
         await asyncio.sleep(RECOVERY_INTERVAL_SECONDS)
 
 
+def _build_sanctions_matcher(settings: ScreeningSettings) -> SanctionsMatcher:
+    if settings.sanctions_folder is None:
+        logger.warning("SANCTIONS_FOLDER is not set, so every vendor will go to review.")
+        return LocalSanctionsMatcher()
+    allow_sample = settings.sanctions_allow_sample
+    if allow_sample and settings.screening_mode is ScreeningMode.AUTO:
+        raise ValueError("SANCTIONS_ALLOW_SAMPLE cannot be used with SCREENING_MODE=auto.")
+    return FolderSanctionsMatcher(settings.sanctions_folder, allow_sample=allow_sample)
+
+
 def create_app(
     *,
     orchestrator: ScreeningOrchestrator | None = None,
@@ -198,6 +211,7 @@ def create_app(
             pack_registry=PackRegistry.load_builtin(),
             decision_model=model,
             default_mode=cfg.screening_mode,
+            sanctions_matcher=_build_sanctions_matcher(cfg),
         )
 
     @asynccontextmanager
